@@ -21,7 +21,7 @@ assert [n['name'] for n in d['nodes'] if n.get('kind') == 'hub'] == ['Коман
 assert len(d['edges']) >= 3, d['edges']
 PY
 
-zsh "$SKILL/scripts/new_deck.sh" src "Схемы" Схемы >/dev/null
+zsh "$SKILL/tests/helpers/legacy_project.sh" src "Схемы" Схемы >/dev/null
 cat > src/slides.js <<'JS'
 const L = require('./lib.js'), K = require('./components.js'), fs = require('fs');
 const { C, W, M, T, chrome, rect, text } = L;

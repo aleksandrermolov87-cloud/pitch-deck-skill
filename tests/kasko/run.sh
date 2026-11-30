@@ -23,7 +23,7 @@ expect() { if grep -q -- "$2" "$3"; then ok "$1"; else bad "$1 (нет «$2» в
 
 for v in lossy fixed; do
   echo "› сборка: $v"
-  zsh "$SKILL/scripts/new_deck.sh" "src-$v" "КАСКО $v" "КАСКО_$v" >/dev/null
+  zsh "$SKILL/tests/helpers/legacy_project.sh" "src-$v" "КАСКО $v" "КАСКО_$v" >/dev/null
   rm -f "src-$v/data/example.json" "src-$v/data/coverage.example.json"
   cp "$FIX/brief.md" "src-$v/data/brief.md"; cp "$FIX/requirements.json" "$FIX/slides.js" "src-$v/"
   echo "{\"variant\": \"$v\"}" > "src-$v/data/variant.json"

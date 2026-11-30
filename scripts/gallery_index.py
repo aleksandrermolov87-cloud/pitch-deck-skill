@@ -40,14 +40,33 @@ def alfa200_index(root=ROOT):
                  preview='reference/library-200/'+r['preview']) for r in records]
 
 
+def curated_index(root=ROOT, status='reference', collection='all'):
+    """Current explicit decisions supersede historical approval labels."""
+    records=json.loads((root/'reference/curated-library/catalog.json').read_text(encoding='utf-8'))['items']
+    return [dict(id=r['id'], file=('reference/alfa-figma-21/originals.pptx' if r['collection']=='figma'
+                                  else 'reference/library-200/assets/alfa-200.pptx'),
+                 page=r['sourcePage'], component=r.get('component') or r.get('pattern', ''),
+                 title=r['title'], description=r['question'], group=r['group'],
+                 collection=r['collection'], status=r['status'], preview=r['preview'])
+            for r in records if (status=='all' or r['status']==status)
+            and (collection=='all' or r['collection']==collection)]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--search', default='', help='case-insensitive substring')
     parser.add_argument('--json', action='store_true')
-    parser.add_argument('--library', choices=['gallery','figma','alfa200','all'], default='gallery',
+    parser.add_argument('--library', choices=['gallery','figma','alfa200','curated','all'], default='gallery',
                         help='runnable gallery, approved Figma references, native200 catalog, or all collections')
+    parser.add_argument('--status', choices=['reference','revise','exclude','unreviewed','all'], default='reference',
+                        help='curated only: current explicit user decision; default reference')
+    parser.add_argument('--collection', choices=['all','templates','figma'], default='all', help='curated only')
     args = parser.parse_args()
+    if args.library!='curated' and (args.status!='reference' or args.collection!='all'):
+        parser.error('--status and --collection require --library curated')
     rows = index() if args.library in ('gallery','all') else []
+    if args.library=='curated':
+        rows=curated_index(status=args.status,collection=args.collection)
     if args.library in ('figma','all'):
         rows.extend(figma_index())
     if args.library in ('alfa200','all'):

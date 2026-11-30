@@ -7,6 +7,9 @@
 # Сборка идёт в частной папке $SKILL/.build/gallery.XXXXXX и в конце подменяет .gallery* (scripts/publish_dir.sh):
 # параллельные запуски из разных сессий не стирают друг другу файлы.
 set -e
+setopt pipefail
+# Library fixtures are options for QA; they are never user-approved decks.
+export LAYOUT_REVIEW_PHASE=options
 SKILL="${0:A:h:h}"
 for g in "$@"; do [[ "$g" =~ '^[a-z0-9]+$' ]] || { echo "группа: только a-z0-9 ($g)"; exit 1; }; done
 if [ $# -gt 0 ]; then GROUPS=("$@"); G="$SKILL/components/.gallery-${(j:-:)GROUPS}"
@@ -26,7 +29,8 @@ echo "module.exports = { S: [$REQ] };" > "$B/src/slides.js"
 cd "$B/src"
 node build.js | tail -1
 THEME=light node build.js | tail -1
-R1=$(./render.sh | head -1); R2=$(OUT=out-light ./render.sh | head -1)
+R1=$(./render.sh); R2=$(OUT=out-light ./render.sh)
+R1=${R1%%$'\n'*}; R2=${R2%%$'\n'*}
 echo "тёмная: $R1"; echo "светлая: $R2"
 "$SKILL/.venv/bin/python" -I - "$B/src" <<'PY'
 import json, sys
@@ -47,8 +51,8 @@ for out, name in (('out', 'sheet.png'), ('out-light', 'sheet-light.png')):
         d.text((x, y + 5), f'{i + 1}. {names[i] if i < len(names) else p.stem}', fill=(200, 200, 200) if out == 'out' else (60, 60, 60))
     sheet.save(root.parent / name)
 PY
-A1=$("$SKILL/.venv/bin/python" -I "$SKILL/scripts/pptx_audit.py" "$B/Галерея_компонентов.pptx" | tail -1)
-A2=$("$SKILL/.venv/bin/python" -I "$SKILL/scripts/pptx_audit.py" "$B/Галерея_компонентов_светлая.pptx" | tail -1)
+A1=$("$SKILL/.venv/bin/python" -I "$SKILL/scripts/pptx_audit.py" "$B/Галерея_компонентов_DRAFT-layout-options.pptx" | tail -1)
+A2=$("$SKILL/.venv/bin/python" -I "$SKILL/scripts/pptx_audit.py" "$B/Галерея_компонентов_светлая_DRAFT-layout-options.pptx" | tail -1)
 echo "$A1"; echo "$A2"
 cd "$SKILL"; zsh "$SKILL/scripts/publish_dir.sh" "$B" "$G"
 echo "ok $G/sheet.png"

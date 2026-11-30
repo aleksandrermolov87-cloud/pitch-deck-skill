@@ -12,6 +12,9 @@ files = sorted((skill/'components').glob('gallery*.js'))
 assert len(rows) > 100 and len({(x['file'],x['index']) for x in rows}) == len(rows)
 assert len([x for x in rows if x['component']=='journeyMap']) == 3
 project=tmp/'project'; shutil.copytree(skill/'templates/deck-starter',project)
+# This suite exercises legacy component reuse, not user approval.
+meta=json.loads((project/'deck.json').read_text());meta.pop('layoutReview',None)
+(project/'deck.json').write_text(json.dumps(meta,ensure_ascii=False))
 (project/'node_modules').symlink_to(skill/'node_modules', target_is_directory=True)
 for file in files: shutil.copy2(file,project/file.name)
 counts=json.loads(subprocess.check_output(['node','-e',"const fs=require('fs');const p=process.argv[1];const r={};for(const f of fs.readdirSync(p).filter(x=>/^gallery(?:-.*)?\\.js$/.test(x)))r[f]=require(p+'/'+f).S.length;process.stdout.write(JSON.stringify(r))",str(project)],text=True))

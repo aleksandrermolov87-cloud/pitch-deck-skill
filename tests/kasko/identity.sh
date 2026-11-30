@@ -17,7 +17,7 @@ fail=0
 ok()  { print -P "  %F{green}✓%f $1"; }
 bad() { print -P "  %F{red}✗%f $1"; fail=1; }
 
-zsh "$SKILL/scripts/new_deck.sh" src "Идентичность фактов" Идентичность >/dev/null
+zsh "$SKILL/tests/helpers/legacy_project.sh" src "Идентичность фактов" Идентичность >/dev/null
 rm -f src/data/example.json src/data/coverage.example.json
 cp "$FIX/identity.js" src/slides.js
 (cd src && node build.js > ../build.txt 2>&1) || { bad "сборка упала"; cat build.txt; exit 1; }

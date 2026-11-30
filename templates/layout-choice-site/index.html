@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Выбор компоновки</title>
+  <style>/*__BOARD_CSS__*/</style>
+</head>
+<body>
+  <a class="skip-link" href="#units">К вариантам</a>
+  <header class="page-header">
+    <div class="heading"><h1 id="board-title">Выбор компоновки</h1><p>Сравните варианты с вашим текстом и выберите один для каждого слайда.</p></div>
+    <div class="actions">
+      <label class="button" for="import-file">Импорт решения</label>
+      <input id="import-file" class="file-input" type="file" accept="application/json,.json">
+      <button id="export-button" class="primary" type="button" disabled>Скачать решение</button>
+    </div>
+  </header>
+  <div class="status-bar"><p id="progress" role="status" aria-live="polite">Ещё нет выбранных вариантов</p><button id="reset-button" type="button" class="text-button">Сбросить выбор</button></div>
+  <p id="notice" class="notice" role="status" aria-live="polite"></p>
+  <main id="units" tabindex="-1"></main>
+  <footer><p>Выбор сохраняется в этом браузере. Скачайте JSON и передайте его вместе с этой страницей для финальной сборки.</p><p>Варианты подготовлены для вашего текста. Источники под каждым вариантом объясняют, откуда взята композиция.</p></footer>
+  <noscript><p class="notice">Для выбора и скачивания решения включите JavaScript. Варианты также доступны в папке previews.</p></noscript>
+  <script id="board-data" type="application/json">__BOARD_PAYLOAD__</script>
+  <script>/*__BOARD_JS__*/</script>
+</body>
+</html>

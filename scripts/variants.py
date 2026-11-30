@@ -962,7 +962,9 @@ def cmd_demo(a):
         shutil.rmtree(proj)
     os.makedirs(os.path.join(proj, 'out'))
     lib = libdir(src, rec.get('lib'))
-    for f in ('build.js', 'lib.js', 'components.js', 'render.sh'):
+    for f in ('build.js', 'lib.js', 'components.js', 'render.sh', 'layout-review.js'):
+        if f == 'layout-review.js' and not os.path.isfile(os.path.join(lib, f)):
+            continue  # Older explicit library snapshots do not use the gate module.
         shutil.copy(os.path.join(lib, f), proj)
     shutil.copy(os.path.join(src, 'theme.json'), proj)   # тема и подложки — всегда деки
     shutil.copytree(os.path.join(lib, 'kit'), os.path.join(proj, 'kit'))

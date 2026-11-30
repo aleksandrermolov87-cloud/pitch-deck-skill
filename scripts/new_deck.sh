@@ -4,6 +4,7 @@
 # Ответы на обязательные вопросы этапа 0 (тема, число слайдов или "auto", нужны ли 3D) пишутся в deck.json → plan;
 # без них plan пустой, и plan_check.py не пропустит деку, пока ответы не записаны.
 set -e
+setopt pipefail
 SKILL="${0:A:h:h}"
 DIR="$1"; TITLE="$2"; NAME="${3:-${TITLE// /_}}"; PLAN="${4:-}"
 [ -n "$DIR" ] && [ -n "$TITLE" ] || { echo "usage: new_deck.sh <папка> \"<Название>\" [имя-файла]"; exit 1; }
@@ -14,6 +15,10 @@ NAME="${NAME//[\/\\\'\"\`\$;&|<>]/_}"; NAME="${NAME#.}"
 [ -z "$PLAN" ] || node -e 'JSON.parse(process.argv[1])' "$PLAN" 2>/dev/null || { echo "ответы планировщика — JSON вида {\"topic\":\"…\",\"slides\":10|\"auto\",\"3d\":true|false}"; exit 1; }
 cp -R "$SKILL/templates/deck-starter" "$DIR"
 mkdir -p "$DIR/img/3d" "$DIR/user-edits" "$DIR/out"
+mkdir -p "$DIR/data"
+# Exact snapshot of the active review registry; no fixture decision is copied.
+cp "$SKILL/reference/curated-library/catalog.json" "$DIR/data/approved-library.json"
+cp "$DIR/data/brief.md" "$DIR/data/source.md"
 chmod +x "$DIR/render.sh"
 node -e 'const fs=require("fs"),f=process.argv[1],d=JSON.parse(fs.readFileSync(f,"utf8"));d.title=process.argv[2];d.name=process.argv[3];
 let p={topic:"",slides:null,"3d":null};if(process.argv[4]){try{p=JSON.parse(process.argv[4])}catch(e){console.error("ответы планировщика — JSON вида {\"topic\":\"…\",\"slides\":10|\"auto\",\"3d\":true|false}");process.exit(1)}}
@@ -28,7 +33,7 @@ if ! zsh "$SKILL/scripts/doctor.sh" --font "$BF"; then
   node -e 'const fs=require("fs"),f=process.argv[1],t=JSON.parse(fs.readFileSync(f,"utf8"));t.font.regular=process.argv[2];t.font.thin=process.argv[2];fs.writeFileSync(f,JSON.stringify(t,null,2)+"\n")' "$DIR/theme.json" "$FB"
   echo "шрифт «$BF» не установлен: проект собирается на «$FB». Поставьте шрифт бренда и верните его в theme.json"
 fi
-(cd "$DIR" && "$SKILL/.venv/bin/python" -I bg.py >/dev/null && node build.js | tail -1)
+(cd "$DIR" && "$SKILL/.venv/bin/python" -I bg.py >/dev/null && LAYOUT_REVIEW_PHASE=options node build.js | tail -1)
 # impeccable: интервал 1,2 только у однострочных подписей в фиксированных боксах (многострочные build.js поднимает до 1,1).
 # Исключение с причиной ставится для обеих тем новой деки; если impeccable не установлен — пропускаем.
 if zsh "$SKILL/scripts/impeccable.sh" --where >/dev/null 2>&1; then
@@ -42,8 +47,9 @@ cat > "$DIR/README.md" <<EOF
 
 Пересборка после правки данных (из папки проекта):
 
+0. Исходный текст — \`data/source.md\`. Создайте сайт вариантов через \`"$SKILL/.venv/bin/python" -I "$SKILL/scripts/layout_review.py" build <spec.json> --out out/choice-site --library data/approved-library.json\`, получите полный выбор пользователя в \`out/choice-site/choices.json\` и добавьте каждому видимому слайду \`layoutChoice: {unitId, variantId}\`. До выбора используйте \`LAYOUT_REVIEW_PHASE=options node build.js\`: PPTX получит суффикс \`_DRAFT-layout-options\`, HTML — статус pending. Это QA, не согласование. PDF такого HTML требует явного \`--candidate\`.
 1. \`$SKILL/.venv/bin/python -I bg.py\` — фоны, если менялись свечения или палитра
-2. \`node build.js\` и \`THEME=light node build.js\` — PPTX и HTML-двойник
+2. \`node build.js\` и \`THEME=light node build.js\` — финальные PPTX и HTML после проверки текущего текста, сайта и выбора пользователя
 3. \`./render.sh\` и \`OUT=out-light ./render.sh\` — PNG и замер переполнений (\`SCALE=2\` — 4K)
 4. \`zsh $SKILL/scripts/impeccable.sh detect out/deck.html\`
 5. \`$SKILL/.venv/bin/python -I $SKILL/scripts/pptx_audit.py ../$NAME.pptx\`
@@ -58,4 +64,4 @@ cat > "$DIR/README.md" <<EOF
 Быстрая правка подложки: \`bg_edit.py show . --slide N\`, затем \`bg_edit.py apply . --slide N --do stripes-softer,glow-off\`
 (пересоберёт подложку и слайд, «было → стало» в out/review/).
 EOF
-echo "ok: $DIR (стартовая дека собрана; выбирайте готовые слайды из всей галереи по SLIDE-CATALOG.md, замените демоданные и requirements.json)"
+echo "ok: $DIR (собран черновик вариантов *_DRAFT-layout-options.pptx; финальная сборка требует выбора пользователя; замените демоданные и requirements.json)"
