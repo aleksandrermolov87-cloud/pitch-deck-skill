@@ -147,6 +147,7 @@ function checkBoard(project, config, selection) {
     const variants = new Map(), layouts = new Set(), hashes = new Set(), kinds = new Set();
     for (const variant of unit.variants) {
       if (!object(variant) || !nonempty(variant.id) || variants.has(variant.id)) fail(`unit ${unit.id}: missing or duplicate variant id`);
+      if (Object.hasOwn(variant, 'visibleCopy') && !nonempty(variant.visibleCopy)) fail(`variant ${variant.id}: visibleCopy must be text`);
       if (!nonempty(variant.label) || !nonempty(variant.layoutKey)) fail(`variant ${variant.id}: label and layoutKey required`);
       if (layouts.has(variant.layoutKey)) fail(`unit ${unit.id}: different layoutKey values required`);
       if (!['library', 'figma', 'mixed'].includes(variant.kind)) fail(`variant ${variant.id}: invalid kind`);
@@ -228,8 +229,16 @@ function checkLayoutReview({ project, meta, slides, selection, phase = process.e
       const titles = texts.filter(el => /-title$/.test(el.id));
       const normalize = value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
       const visible = (titles.length ? titles : texts).map(el => el.text).join(' ');
-      if (!normalize(visible).includes(normalize(units.get(choice.unitId).title)))
+      const unit = units.get(choice.unitId);
+      if (!normalize(visible).includes(normalize(unit.title)))
         fail(`slide ${n}: visible title differs from the title reviewed by the user`);
+      const variant = unit.variants.get(choice.variantId);
+      // Older boards store only the canonical unit copy, with or without the title.
+      const canonical = normalize(unit.text).startsWith(normalize(unit.title)) ? unit.text : unit.title + ' ' + unit.text;
+      const expected = variant.visibleCopy ?? canonical;
+      const copy = value => value.normalize('NFC').replace(/\s+/gu, ' ').trim();
+      if (copy(texts.map(el => el.text).join(' ')) !== copy(expected))
+        fail(`slide ${n}: final body text differs from the approved variant; rebuild the board after editing copy`);
     }
     if (covered.has(choice.unitId)) fail(`layoutChoice coverage: unit ${choice.unitId} must appear exactly once`);
     covered.add(choice.unitId);

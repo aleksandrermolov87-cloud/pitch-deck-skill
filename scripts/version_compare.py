@@ -17,6 +17,7 @@ import importlib.metadata as md
 import json
 import os
 import platform
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -25,7 +26,7 @@ import zipfile
 
 SKILL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = os.path.join(SKILL, '.venv', 'bin', 'python')
-ENGINE = ['build.js', 'lib.js', 'components.js', 'kit', 'render.sh', 'bg.py']
+ENGINE = ['build.js', 'layout-review.js', 'lib.js', 'components.js', 'kit', 'render.sh', 'bg.py']
 SKIP = {'out', 'out-light', 'node_modules', 'user-edits', '.DS_Store'}
 # категория входа → человеческое имя; всё, что меняет картинку, делает сравнение неконтрольным
 CATS = {'markup': 'разметка (slides.js)', 'data': 'бриф и данные (data/)', 'theme': 'тема (theme.json)',
@@ -163,6 +164,40 @@ CHECKS_FROM = f"навык {open(os.path.join(SKILL, 'VERSION')).read().strip()}
 
 
 # ═════ run ═════
+def copy_review_inputs(src, work):
+    """The approved board lives under out/ but is an input to a reproducible build."""
+    root, target = Path(src).resolve(), Path(work).resolve()
+    meta = root / 'deck.json'
+    if not meta.is_file():
+        return
+    config = json.loads(meta.read_text()).get('layoutReview') or {}
+    if not config.get('manifest'):
+        return
+    def keep(relative):
+        source = (root / relative).resolve()
+        source.relative_to(root)
+        dest = (target / relative).resolve()
+        dest.relative_to(target)
+        if source.is_file() and not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, dest)
+        return source
+
+    manifest = keep(config['manifest'])
+    if not manifest.is_file():
+        return  # The builder will report the missing choice normally.
+    for field in ('decision', 'contentFile', 'libraryFile'):
+        if config.get(field):
+            keep(config[field])
+    site = Path(config['manifest']).parent
+    keep(site / 'library.json')
+    for unit in json.loads(manifest.read_text()).get('units', []):
+        for variant in unit['variants']:
+            for field in ('preview', 'previewImage'):
+                if field in variant:
+                    keep(site / variant[field])
+
+
 def cmd_run(a):
     src = os.path.abspath(a.src)
     if not os.path.isfile(os.path.join(src, 'slides.js')):
@@ -177,6 +212,7 @@ def cmd_run(a):
     os.makedirs(run)                                   # существует — FileExistsError: прошлые прогоны не перезаписываются
     work = os.path.join(run, 'src')
     shutil.copytree(src, work, symlinks=True, ignore=shutil.ignore_patterns(*SKIP))
+    copy_review_inputs(src, work)
     eng = {'source': a.engine}
     if a.engine == 'skill':
         for e in ENGINE:
@@ -198,8 +234,12 @@ def cmd_run(a):
                 shutil.rmtree(q)
             elif os.path.exists(q):
                 os.remove(q)
-        arch = subprocess.run(['git', '-C', SKILL, 'archive', a.engine, '--'] + [f'templates/deck-starter/{e}' for e in ENGINE],
-                              capture_output=True)
+        # Historical builders predate layout-review.js. Archive just their tracked engine entries.
+        paths = [f'templates/deck-starter/{e}' for e in ENGINE]
+        entries = subprocess.check_output(['git', '-C', SKILL, 'ls-tree', '--name-only', a.engine, '--', *paths],
+                                          text=True).splitlines()
+        arch = subprocess.run(['git', '-C', SKILL, 'archive', a.engine, '--', *entries],
+                              capture_output=True, check=True)
         tmp = os.path.join(run, '_engine')
         os.makedirs(tmp)
         subprocess.run(['tar', '-x', '-C', tmp], input=arch.stdout, check=True)

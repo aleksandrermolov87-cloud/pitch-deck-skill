@@ -148,6 +148,31 @@ module.exports={S:[
         decision.write_bytes(decision.read_bytes() + b' ')
         self.assert_rejected(self.build(), 'referenceHash')
 
+    def test_final_copy_cannot_change_omit_or_append_a_claim_under_an_approved_title(self):
+        self.fixture()
+        key = select_reference(self.project, self.project / 'data/approved-library.json')
+        self.manifest['referenceHash'] = key
+        for unit in self.manifest['units']:
+            unit.update(referenceIds=['template-001'], referenceUse='Shared scale')
+        unit = self.manifest['units'][0]
+        body = 'Revenue reached 100 million'
+        unit['text'] = unit['title'] + '\n' + body
+        for variant in unit['variants']:
+            preview = self.site / variant['preview']
+            preview.write_text(preview.read_text().replace('</main>', f'<p>{body}</p></main>'))
+            variant['previewHash'] = sha(preview)
+        self.sync_fixture()
+        marker = "{size:28,id:'s1-title'})"
+        for actual in [body, 'Revenue reached 999 million', '', body + ' in cash']:
+            with self.subTest(actual=actual):
+                slide = self.slide_source.replace(marker, marker + f", L.text(1,2,10,1,'{actual}',{{size:18}})")
+                (self.project / 'slides.js').write_text(slide)
+                result = self.build()
+                if actual == body:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assert_rejected(result, 'body')
+
     def test_options_phase_has_pending_html_and_obvious_draft_pptx_including_override(self):
         self.fixture()
         result = self.build(LAYOUT_REVIEW_PHASE='options', OUTFILE=str(self.base / 'requested.pptx'))

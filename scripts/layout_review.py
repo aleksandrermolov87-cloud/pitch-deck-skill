@@ -171,7 +171,7 @@ class StaticPreviewParser(HTMLParser):
     VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
     NON_TEXT = {"head", "title", "style", "template", "noscript", "metadata", "desc"}
     FORBIDDEN = {"script", "iframe", "frame", "frameset", "object", "embed", "base", "link", "form", "input", "button", "textarea", "select", "canvas", "animate", "set"}
-    BLOCK = {"html", "body", "div", "p", "h1", "h2", "h3", "h4", "h5", "h6", "main", "section", "article", "header", "footer", "aside", "li", "ul", "ol", "table", "td", "tr", "br", "hr", "svg", "text"}
+    BLOCK = {"html", "body", "div", "p", "h1", "h2", "h3", "h4", "h5", "h6", "main", "section", "article", "header", "footer", "aside", "li", "ul", "ol", "table", "td", "th", "tr", "figcaption", "br", "hr", "svg", "text"}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -270,7 +270,7 @@ def validate_preview(data, text, label, copy_blocks=None, title=None):
     if title:
         normalize = lambda value: " ".join(unicodedata.normalize("NFKC", value).casefold().split())
         require(normalize(title) in normalize(visible), f"{label}: approved title missing from visible text")
-    return markup
+    return visible
 
 
 def image_mime(path, data):
@@ -371,8 +371,8 @@ def validate_units(units, source_text, library, preview_root, *, frozen=False, s
             preview_hash = sha256(data)
             require(preview_hash not in seen_hashes, f"unit {unit_id}: different preview bytes required")
             seen_hashes.add(preview_hash)
-            validate_preview(data, text, f"unit {unit_id} variant {variant_id}",
-                             copy_blocks if selection else None, title if selection else None)
+            visible = validate_preview(data, text, f"unit {unit_id} variant {variant_id}",
+                                       copy_blocks if selection else None, title if selection else None)
             if frozen:
                 require(variant.get("previewHash") == preview_hash, f"variant {variant_id}: previewHash mismatch")
                 preview_name = variant["preview"]
@@ -381,6 +381,11 @@ def validate_units(units, source_text, library, preview_root, *, frozen=False, s
             previews[preview_name] = data
             checked_variant = {"id": variant_id, "label": label, "kind": kind, "sourceIds": ids,
                                "layoutKey": layout, "preview": preview_name, "previewHash": preview_hash}
+            if selection and (not frozen or "visibleCopy" in variant):
+                reviewed = " ".join(visible.split())
+                if frozen:
+                    require(reviewed == variant["visibleCopy"], f"variant {variant_id}: visibleCopy mismatch")
+                checked_variant["visibleCopy"] = reviewed
             if "previewImage" in variant:
                 image_path = safe_path(preview_root, variant["previewImage"], f"variant {variant_id} preview image path")
                 image_data = image_path.read_bytes()

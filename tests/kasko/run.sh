@@ -61,6 +61,8 @@ PY
 expect "fixed: подпись «Коэффициент выплат за 2024 год: 51,4%» на слайде" 'Коэффициент выплат за 2024 год: 51,4%' dump_fixed.txt
 
 echo "› критерий 3 и 5: сравнение прогонов"
+# Model an older project that has no review module. --engine skill supplies the complete current builder.
+rm "src-lossy/layout-review.js"
 "$PY" -I "$SKILL/scripts/version_compare.py" run src-lossy --runs runs --engine skill --label lossy > vc1.txt
 "$PY" -I "$SKILL/scripts/version_compare.py" run src-fixed --runs runs --engine skill --label fixed > vc2.txt
 "$PY" -I "$SKILL/scripts/version_compare.py" run src-fixed --runs runs --engine skill --label fixed-again > vc3.txt
