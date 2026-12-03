@@ -9,6 +9,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests/helpers"))
+from reference_fixture import select_reference
 
 class CaptureTitle(unittest.TestCase):
     def test_custom_title_and_standard_chrome(self):
@@ -16,6 +18,8 @@ class CaptureTitle(unittest.TestCase):
             root = Path(tmp)
             src = root / 'deck'
             shutil.copytree(ROOT / 'templates/deck-starter', src, ignore=shutil.ignore_patterns('node_modules', 'out', 'out-light', '__pycache__'))
+            library = src / 'data/approved-library.json'
+            shutil.copyfile(ROOT / 'reference/curated-library/catalog.json', library)
             (src / 'node_modules').symlink_to(ROOT / 'node_modules', target_is_directory=True)
             (src / 'slides.js').write_text('''
 const L=require('./lib.js'), K=require('./components.js');
@@ -28,7 +32,13 @@ const S=[
 ]; module.exports={S};
 ''')
             env={**os.environ,'PITCH_LEARN_DIR':str(root/'learn')}
-            result=subprocess.run([sys.executable,'-I',str(ROOT/'scripts/variants.py'),'suggest',str(src),'--json'],env=env,capture_output=True,text=True)
+            command = [sys.executable, '-I', str(ROOT/'scripts/variants.py'), 'suggest', str(src), '--json']
+            pending = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertNotEqual(pending.returncode, 0)
+            self.assertIn('reference offer', pending.stderr)
+            self.assertFalse((src / 'out/variants').exists())
+            select_reference(src, library)
+            result = subprocess.run(command, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             data,_=json.JSONDecoder().raw_decode(result.stdout.lstrip())
             titles=[slide['title'] for slide in data['slides']]
