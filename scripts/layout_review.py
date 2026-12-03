@@ -860,14 +860,17 @@ def publication_files(project, site, m, picked, pptx):
     for i, (u, v, _) in enumerate(picked, 1):
         png = safe_path(site, v["previewImage"], "chosen render").read_bytes()
         uri = "data:image/png;base64," + base64.b64encode(png).decode()
-        sections.append(
-            f'<section class="slide" id="s{i}"><img alt="'
-            + html.escape(u["title"], quote=True)
-            + '" src="'
-            + uri
-            + '"></section>'
-        )
         strings = native().visible_text(pptx, i)
+        # Keep the native render on screen and surface its slide-local text to
+        # assistive technology and the standard per-slide numeric fact checker.
+        text_elements = "".join(
+            f'<div class="t"><p>{html.escape(value)}</p></div>' for value in strings
+        )
+        alt = "" if strings else html.escape(u["title"], quote=True)
+        sections.append(
+            f'<section class="slide" id="s{i}"><img alt="{alt}" src="{uri}">'
+            f'<div class="transcript">{text_elements}</div></section>'
+        )
         metadata.append(
             dict(
                 n=i,
@@ -885,7 +888,8 @@ def publication_files(project, site, m, picked, pptx):
         "<title>"
         + html.escape(m["title"])
         + "</title><style>*{margin:0}img{display:block;width:100%;height:auto}"
-        "section{break-after:page}section:last-child{break-after:auto}@page{margin:0}</style></head><body>"
+        ".transcript{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}"
+        ".transcript .t{width:max-content}section{break-after:page}section:last-child{break-after:auto}@page{margin:0}</style></head><body>"
         + "".join(sections)
         + "</body></html>"
     ).encode()

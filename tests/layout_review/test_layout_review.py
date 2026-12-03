@@ -222,6 +222,61 @@ class NativeChoiceTests(unittest.TestCase):
         self.decide()
         self.assertIn("preview differs", self.run_check(ok=False).stderr)
 
+    def test_native_export_exposes_numeric_claims_to_the_existing_fact_check(self):
+        spec = json.loads(self.spec.read_bytes())
+        unit = spec["units"][0]
+        claim = "Проверено 999 заявок"
+        unit["text"] = unit["title"] + "\n" + claim
+        for variant in unit["variants"]:
+            body = "5" if variant["referenceId"] == "template-097" else "39"
+            variant["fields"][body] = claim
+        write(self.spec, spec)
+        (self.project / "data/source.md").write_text(
+            "\n".join(u["text"] for u in spec["units"])
+        )
+        self.run_build()
+        self.m = json.loads(self.manifest.read_bytes())
+        self.decide()
+        self.cli(
+            "export",
+            self.site,
+            "--project",
+            self.project,
+            "--decision",
+            self.receipt,
+            "--out",
+            self.project / "deck.pptx",
+        )
+        html = self.project / "out/deck.html"
+        facts = self.project / "out/facts.json"
+        cmd = [
+            sys.executable,
+            "-I",
+            ROOT / "scripts/facts_check.py",
+            facts,
+            "--html",
+            html,
+            "--root",
+            self.project,
+        ]
+        missing = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("слайд 1: «999»", missing.stdout)
+        write(
+            facts,
+            [
+                {
+                    "slide": 1,
+                    "type": "text",
+                    "label": "Проверено",
+                    "value": 999,
+                    "file": "data/source.md",
+                    "quote": claim,
+                }
+            ],
+        )
+        subprocess.run(cmd, capture_output=True, text=True, check=True)
+
     def test_registration_order_and_native_export_across_collections(self):
         self.choices["results"] = "figma-08"
         self.decide()
