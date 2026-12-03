@@ -214,27 +214,25 @@ section('warnings', 'Предупреждения', 'passed' if not open_ else '
         [f'{c}: {w} — {why}' for c, w, why in expl] + [f'БЕЗ ОБЪЯСНЕНИЯ — {c}: {w}' for c, w, _ in open_])
 
 # ── 6. выбор компоновки: отдельный от геометрии обязательный финальный gate ──
-if 'layoutReview' in DECK:
-    node = os.environ.get('PITCH_NODE') or shutil.which('node')
-    module = os.path.join(SKILL, 'templates', 'deck-starter', 'layout-review.js')
-    if node:
-        rc, ln = run([node, module, 'check', src])
-        try:
-            review = json.loads('\n'.join(ln))
-        except (ValueError, TypeError):
-            review = {'error': last(ln) or 'layout review: CLI did not return a result'}
-        result = review.get('error') or f"layout review: {review.get('status')}; board {review.get('boardId')}; units {review.get('units')}"
-    else:
-        rc, result = 1, 'layout review: Node.js not found; final verification was not run'
-    section('layout-review', 'Выбор пользователем компоновки', 'passed' if rc == 0 else 'failed',
-            'layout-review.js check', 'текущий исходный текст, board, manifest, все preview, реестр и карта видимых слайдов', result,
-            'Проверяет полный decision с choiceSource=user и точные хеши. Options/pending не является согласованием. '
-            'JSON не удостоверяет личность пользователя; фактическую геометрию и качество проверяют рендером.',
-            [] if rc == 0 else [result])
+node = os.environ.get('PITCH_NODE') or shutil.which('node')
+module = os.path.join(SKILL, 'templates', 'deck-starter', 'layout-review.js')
+if node:
+    rc, ln = run([node, module, 'check', src])
+    try:
+        review = json.loads('\n'.join(ln))
+    except (ValueError, TypeError):
+        review = {'error': last(ln) or 'layout review: CLI did not return a result'}
 else:
+    rc, review = 1, {'error': 'layout review: Node.js not found'}
+if rc == 0 and review.get('status') == 'legacy':
     section('layout-review', 'Выбор пользователем компоновки', 'not_run', 'layout-review.js check',
-            'старый проект без layoutReview', 'legacy: обязательный выбор в метаданных не задан',
-            'Совместимость со старыми проектами. Новые пользовательские проекты создаются с layoutReview.required=true.')
+            'архивный проект', 'legacy: данные о согласовании отсутствуют', 'История выбора в этой деке недоступна.')
+else:
+    result = review.get('error') or f"layout review: {review.get('status')}; board {review.get('boardId')}; units {review.get('units')}"
+    section('layout-review', 'Выбор пользователем компоновки', 'passed' if rc == 0 else 'failed',
+            'layout_review.py check --exported', 'исходные страницы, варианты, решение пользователя и файлы финального экспорта',
+            result, 'Проверяет соответствие финального файла одобренным страницам и текущему тексту.',
+            [] if rc == 0 else [result])
 
 # ── шапка, компоненты, отличия от предыдущей сборки ──
 _, commit = run(['git', '-C', SKILL, 'rev-parse', '--short=12', 'HEAD'])

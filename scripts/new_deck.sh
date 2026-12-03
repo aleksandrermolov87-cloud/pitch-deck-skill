@@ -14,6 +14,7 @@ NAME="${NAME//[\/\\\'\"\`\$;&|<>]/_}"; NAME="${NAME#.}"
 [ -e "$DIR" ] && { echo "$DIR уже существует, выберите другую папку"; exit 1; }
 [ -z "$PLAN" ] || node -e 'JSON.parse(process.argv[1])' "$PLAN" 2>/dev/null || { echo "ответы планировщика — JSON вида {\"topic\":\"…\",\"slides\":10|\"auto\",\"3d\":true|false}"; exit 1; }
 cp -R "$SKILL/templates/deck-starter" "$DIR"
+node "$SKILL/templates/deck-starter/layout-review.js" migrate "$DIR" >/dev/null
 mkdir -p "$DIR/img/3d" "$DIR/user-edits" "$DIR/out"
 mkdir -p "$DIR/data"
 # Exact snapshot of the active review registry; no fixture decision is copied.
@@ -46,23 +47,14 @@ fi
 cat > "$DIR/README.md" <<EOF
 # $TITLE
 
-Пересборка после правки данных (из папки проекта):
+Сохраните бриф в \`data/brief.md\`. Команды выполняются из папки проекта.
 
-0. Сохраните исходники в \`data/brief.md\`. Покажите оригиналы через \`"$SKILL/.venv/bin/python" -I "$SKILL/scripts/layout_review.py" references . <ID…>\`. Получите решение в \`data/reference-choice.json\`. После выбора отредактируйте видимый текст в \`data/source.md\`, соберите черновики через \`LAYOUT_REVIEW_PHASE=options node build.js\` и второй сайт через \`"$SKILL/.venv/bin/python" -I "$SKILL/scripts/layout_review.py" build <spec.json> --out out/choice-site\`. Получите финальный выбор в \`out/choice-site/choices.json\` и укажите \`layoutChoice: {unitId, variantId}\` на каждом видимом слайде.
-1. \`$SKILL/.venv/bin/python -I bg.py\` — фоны, если менялись свечения или палитра
-2. \`node build.js\` и \`THEME=light node build.js\` — финальные PPTX и HTML после проверки текущего текста, сайта и выбора пользователя
-3. \`./render.sh\` и \`OUT=out-light ./render.sh\` — PNG и замер переполнений (\`SCALE=2\` — 4K)
-4. \`zsh $SKILL/scripts/impeccable.sh detect out/deck.html\`
-5. \`$SKILL/.venv/bin/python -I $SKILL/scripts/pptx_audit.py ../$NAME.pptx\`
-6. \`$SKILL/.venv/bin/python -I $SKILL/scripts/facts_check.py out/facts.json --root . [--xlsx <модель.xlsx>]\`
-7. \`$SKILL/.venv/bin/python -I $SKILL/scripts/library_check.py .\` — тело каждого слайда из библиотеки или причина custom
-   \`$SKILL/.venv/bin/python -I $SKILL/scripts/plan_check.py .\` — тема, число слайдов и 3D как ответил пользователь (deck.json → plan)
+1. Покажите исходные страницы через \`"$SKILL/.venv/bin/python" -I "$SKILL/scripts/layout_review.py" references . <ID…>\`. Откройте ссылку из команды \`"$SKILL/.venv/bin/python" -I "$SKILL/scripts/layout_review.py" serve .\`. Подтверждение на странице сохраняет выбор в проекте.
+2. Подготовьте текст в \`data/source.md\` и спецификацию \`layout-spec.json\`. Создайте варианты на основе выбранных страниц через \`"$SKILL/.venv/bin/python" -I "$SKILL/scripts/layout_review.py" build layout-spec.json --out out/choice-site\`.
+3. Дождитесь появления вариантов в той же вкладке. Пользователь отмечает макеты и скачивает PowerPoint. При автономной работе откройте \`out/choice-site/index.html\` и сохраните решение как \`out/choice-site/choices.json\`.
+4. Выполните \`node build.js\`. Команда собирает редактируемый PowerPoint из одобренных страниц и сохраняет их HTML-превью в \`out/deck.html\`. Имя PPTX можно задать через \`OUTFILE\`. При явном \`THEME=light\` копия HTML также доступна в \`out-light/deck.html\`. Оформление страниц соответствует выбранным оригиналам.
+5. Проверьте собранные файлы через \`node layout-review.js check .\`. После изменения текста или исходных страниц повторите показ вариантов и получите актуальное решение.
 
-8. \`$SKILL/.venv/bin/python -I $SKILL/scripts/brief_coverage.py check .\` — всё ли из брифа видно на слайдах (requirements.json, reference/15-brief-coverage.md)
-
-Быстрая правка текста: \`copy_edit.py list . --slide N\`, затем \`copy_edit.py apply . --edits '[…]'\`,
-\`ONLY=N node build.js && SLIDE='N' ./render.sh\` (reference/13-quick-copy-edit.md).
-Быстрая правка подложки: \`bg_edit.py show . --slide N\`, затем \`bg_edit.py apply . --slide N --do stripes-softer,glow-off\`
-(пересоберёт подложку и слайд, «было → стало» в out/review/).
+Для перенесённого проекта можно задать \`PITCH_SKILL\` с абсолютным путём к установке pitch-deck-skill версии 1.18 или новее.
 EOF
 echo "ok: $DIR. Следующий шаг: выбрать исходные референсы"

@@ -1,55 +1,62 @@
-#!/usr/bin/env python3
-"""Create a disposable, synthetic two-slide board for browser acceptance tests."""
+"""Generate an isolated selection from two real public reference pages."""
+
 import json
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from layout_review import build
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/helpers"))
-from reference_fixture import select_reference
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from layout_review import build, reference_options
 
 
-def make(project):
+def write(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+
+
+def make(project, render=True):
     project = Path(project).resolve()
     project.mkdir(parents=True, exist_ok=True)
-    (project / "prepared").mkdir(exist_ok=True)
-    items = [
-        {"id": "template-001", "title": "Ось показателей", "collection": "templates", "status": "reference"},
-        {"id": "figma-01", "title": "Крупная типографика", "collection": "figma", "status": "reference"},
-    ]
-    (project / "library.json").write_text(json.dumps({"schemaVersion": 1, "items": items}, ensure_ascii=False))
-    select_reference(project, project / "library.json")
-    parts = [
-        ("results", "Результаты квартала", "Доход вырос на 25%", "120 клиентов"),
-        ("next", "Следующий шаг", "Запуск в декабре", "Цель на декабрь составляет 40 новых клиентов"),
-    ]
-    source = "\n\n".join(title + "\n" + first + ". " + second + "." for _, title, first, second in parts)
-    (project / "source.md").write_text(source, encoding="utf-8")
+    ids = ["template-097", "figma-08"]
+    offer = reference_options(project, ids, [])
+    write(
+        project / "data/reference-choice.json",
+        dict(
+            schemaVersion=1,
+            choiceSource="user",
+            offerHash=offer["offerHash"],
+            referenceIds=ids,
+        ),
+    )
     units = []
-    for uid, title, first, second in parts:
+    for uid, title, body, options in (
+        ("results", "Результат проверки", "Проверка завершена", ids),
+        ("next", "Дальнейшие шаги", "Повторим наблюдение", ids[:1]),
+    ):
         variants = []
-        for vid, label, kind, ids, css, markup in [
-            ("axis", "Открытая ось", "library", ["template-001"],
-             'main{border-bottom:2px solid #c32330;display:flex;gap:28px;padding-bottom:24px}p{flex:1}',
-             f'<h1>{title}</h1><main><p>{first}</p><p>{second}</p></main>'),
-            ("editorial", "Крупная типографика", "figma", ["figma-01"],
-             'h1{font-size:18px;color:#626267}p:first-of-type{font-size:36px;font-weight:700;line-height:1.15}',
-             f'<h1>{title}</h1><p>{first}</p><p>{second}</p>'),
-            ("split", "Две смысловые зоны", "mixed", ["template-001", "figma-01"],
-             'main{display:grid;grid-template-columns:1fr 1fr;gap:24px}p:last-child{background:#f5f5f3;padding:20px;margin:0}',
-             f'<h1>{title}</h1><main><p>{first}</p><p>{second}</p></main>'),
-        ]:
-            preview = f"prepared/{uid}-{vid}.html"
-            (project / preview).write_text('<!doctype html><html lang="ru"><head><meta charset="utf-8"><style>'
-                'body{font:22px Arial;color:#242426;background:#fff;padding:24px;margin:0}h1{font-size:25px;line-height:1.2}'
-                + css + '</style></head><body>' + markup + '</body></html>', encoding="utf-8")
-            variants.append({"id": vid, "label": label, "kind": kind, "sourceIds": ids,
-                             "layoutKey": vid, "preview": preview})
-        units.append({"id": uid, "title": title, "referenceIds": ["template-001"], "referenceUse": "Общая ось", "text": f"{title}\n{first}\n{second}", "variants": variants})
-    spec = {"schemaVersion": 1, "title": "Проверка выбора компоновки", "contentFile": "source.md", "units": units}
-    (project / "layout-spec.json").write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
-    return build(project / "layout-spec.json", project / "out/choice-site", project / "library.json")
+        for key in options:
+            title_id, body_id = ("2", "5") if key == "template-097" else ("42", "39")
+            variants.append(
+                dict(
+                    referenceId=key,
+                    fields={title_id: title, body_id: body},
+                    omitUnmappedText=True,
+                )
+            )
+        units.append(
+            dict(id=uid, title=title, text=title + "\n" + body, variants=variants)
+        )
+    spec = dict(
+        schemaVersion=2,
+        title="Проверка выбора",
+        contentFile="data/source.md",
+        units=units,
+    )
+    (project / "data/source.md").write_text("\n\n".join(u["text"] for u in units))
+    write(project / "layout-spec.json", spec)
+    if render:
+        return build(project / "layout-spec.json", project / "out/choice-site")
+    return spec
 
 
 if __name__ == "__main__":

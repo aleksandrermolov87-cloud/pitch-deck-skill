@@ -1,8 +1,6 @@
 """Final publication must use the user's exact, current layout choices.
 
-The first test exercises the real starter build: before the gate it creates a
-normal PPTX without any user decision. Remaining fixtures contain synthetic
-test decisions; they are never approvals for an example or a user project.
+The fixtures and decisions in this file are synthetic and live only in temporary projects.
 """
 import hashlib
 import json
@@ -39,7 +37,7 @@ class GateTests(unittest.TestCase):
         self.project = self.base / 'src'
         shutil.copytree(ROOT / 'templates/deck-starter', self.project,
                         ignore=shutil.ignore_patterns('node_modules', 'out', 'out-light', '__pycache__'))
-        self.env = {**os.environ, 'NODE_PATH': str(MODULES)}
+        self.env = {**os.environ, 'NODE_PATH': str(MODULES), 'PITCH_SKILL': str(ROOT)}
         self.env.pop('LAYOUT_REVIEW_PHASE', None)
         self.env.pop('OUTFILE', None)
         self.env.pop('ONLY', None)
@@ -59,335 +57,249 @@ class GateTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(text.lower(), (result.stdout + result.stderr).lower())
 
-    def fixture(self):
-        self.meta = json.loads((self.project / 'deck.json').read_text())
-        self.meta.update(name='Gate', title='Layout gate test', hidden=[])
-        self.meta['layoutReview'] = {'required': True, 'manifest': 'out/choice-site/manifest.json',
-                                    'decision': 'out/choice-site/choices.json',
-                                    'contentFile': 'data/source.md', 'libraryFile': 'data/approved-library.json'}
-        write_json(self.project / 'deck.json', self.meta)
-        (self.project / 'data/source.md').write_text('First unit has 12 clients\nSecond unit grows to 24 clients\n')
-        self.site = self.project / 'out/choice-site'
-        self.site.mkdir(parents=True)
-        self.library = {'schemaVersion': 1, 'items': [
-            {'id': 'template-001', 'collection': 'templates', 'status': 'reference'},
-            {'id': 'figma-01', 'collection': 'figma', 'status': 'reference'}]}
-        self.manifest = {'schemaVersion': 1, 'boardId': 'test-board-1', 'title': 'Layout gate test',
-                         'contentFile': 'data/source.md', 'contentHash': sha(self.project / 'data/source.md'),
-                         'units': []}
-        for i, text in enumerate(['First unit has 12 clients', 'Second unit grows to 24 clients'], 1):
-            unit = {'id': f'u{i}', 'title': text, 'text': text, 'variants': []}
-            for kind, sources in [('library', ['template-001']), ('figma', ['figma-01']),
-                                  ('mixed', ['template-001', 'figma-01'])]:
-                preview = self.site / f'previews/u{i}-{kind}.html'
-                preview.parent.mkdir(exist_ok=True)
-                preview.write_text(f'<!doctype html><title>{kind}</title><main class="{kind}"><p>{text}</p></main>')
-                unit['variants'].append({'id': kind, 'label': kind, 'kind': kind, 'sourceIds': sources,
-                                         'layoutKey': kind, 'preview': f'previews/u{i}-{kind}.html',
-                                         'previewHash': sha(preview)})
-            self.manifest['units'].append(unit)
-        self.decision = {'schemaVersion': 1, 'choiceSource': 'user', 'boardId': 'test-board-1',
-                         'choices': {'u1': 'library', 'u2': 'mixed'}, 'comments': {},
-                         'exportedAt': '2026-11-30T12:00:00Z'}
-        self.sync_fixture()
-        self.slide_source = """
-const L=require('./lib.js');
-module.exports={S:[
-()=>({layoutChoice:{unitId:'u1',variantId:'library'},els:[L.text(1,1,10,1,'First unit has 12 clients',{size:28,id:'s1-title'})]}),
-()=>({layoutChoice:{unitId:'u2',variantId:'mixed'},els:[L.text(1,1,10,1,'Second unit grows to 24 clients',{size:28,id:'s2-title'})]})
-]};
-"""
-        (self.project / 'slides.js').write_text(self.slide_source)
+    def run_cli(self, command, *args):
+        return subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/layout_review.py'), command, *map(str, args)],
+                              cwd=self.project, env=self.env, capture_output=True, text=True)
 
-    def sync_fixture(self):
-        write_json(self.project / 'data/approved-library.json', self.library)
-        shutil.copyfile(self.project / 'data/approved-library.json', self.site / 'library.json')
-        self.manifest['libraryHash'] = sha(self.site / 'library.json')
-        write_json(self.site / 'manifest.json', self.manifest)
-        for key in ('contentHash', 'libraryHash'):
-            self.decision[key] = self.manifest[key]
-        self.decision['manifestHash'] = sha(self.site / 'manifest.json')
-        write_json(self.site / 'choices.json', self.decision)
+    def guard_slide_code(self):
+        for filename in ['slides.js', 'lib.js', 'components.js']:
+            (self.project / filename).write_text(
+                "require('fs').writeFileSync(require('path').join(__dirname,'executed'), 'yes');"
+                "throw Error('project JavaScript executed');")
 
-    def test_01_plain_starter_refuses_final_without_user_choices_and_writes_no_artifacts(self):
-        result = self.build()
-        self.assert_rejected(result, 'layout review')
+    def require_success(self, result):
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def reference(self):
+        library = self.project / 'data/approved-library.json'
+        shutil.copyfile(ROOT / 'reference/curated-library/catalog.json', library)
+        return select_reference(self.project, library, 'template-097')
+
+    def test_missing_reference_receipt_precedes_all_build_modes_and_js_evaluation(self):
+        self.guard_slide_code()
+        self.reference()
+        (self.project / 'data/reference-choice.json').unlink()
+        for overrides in ({}, {'LAYOUT_REVIEW_PHASE': 'options'}, {'ONLY': '1'}, {'THEME': 'light'}):
+            with self.subTest(overrides=overrides):
+                self.assert_rejected(self.build(**overrides), 'reference choice')
+        self.assertFalse((self.project / 'executed').exists())
         self.assertFalse(list(self.base.glob('*.pptx')))
         self.assertFalse((self.project / 'out/deck.html').exists())
 
-    def test_blocks_execution_of_slide_code_before_reference_choice_for_pilots_and_final(self):
-        self.fixture()
-        self.meta['layoutReview']['referenceChoice'] = True
-        write_json(self.project / 'deck.json', self.meta)
-        (self.project / 'slides.js').write_text("require('fs').writeFileSync('executed', 'yes');" + self.slide_source)
-        for phase in ('options', 'final'):
-            self.assert_rejected(self.build(LAYOUT_REVIEW_PHASE=phase, ONLY='1'), 'reference')
+    def test_old_html_board_and_checked_hashes_cannot_approve_authored_geometry(self):
+        self.guard_slide_code()
+        self.reference()
+        site = self.project / 'out/choice-site'
+        write_json(site / 'manifest.json', {'schemaVersion': 1, 'units': [{'variants': [
+            {'id': 'handmade', 'sourceIds': ['template-097'], 'preview': 'authored.html'}]}]})
+        write_json(site / 'choices.json', {'schemaVersion': 1, 'choiceSource': 'user',
+                                           'manifestHash': sha(site / 'manifest.json')})
+        meta_file = self.project / 'deck.json'
+        meta = json.loads(meta_file.read_text())
+        for previous in [meta['layoutReview'], {**meta['layoutReview'], 'referenceChoice': False}, None]:
+            if previous is None:
+                meta.pop('layoutReview')
+            else:
+                meta['layoutReview'] = previous
+            write_json(meta_file, meta)
+            for result in [self.build(), self.check()]:
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn('Traceback', result.stdout + result.stderr)
+                self.assertNotIn('project JavaScript executed', result.stdout + result.stderr)
+            self.assert_rejected(self.build(LAYOUT_REVIEW_PHASE='options'), 'layout_review.py build')
+            self.assert_rejected(self.build(ONLY='1'), 'ONLY')
         self.assertFalse((self.project / 'executed').exists())
-        self.assertFalse((self.project / 'out/deck.html').exists())
+        self.assertFalse(list(self.base.glob('*.pptx')))
+        write_json(self.project / 'out/slides.json', [])
+        write_json(self.project / 'out/facts.json', [])
+        report = self.report_review()
+        self.assertEqual(report['status'], 'failed')
 
-    def test_current_reference_then_layout_decision_then_export(self):
-        self.fixture()
-        self.meta['layoutReview']['referenceChoice'] = True
-        write_json(self.project / 'deck.json', self.meta)
-        key = select_reference(self.project, self.project / 'data/approved-library.json')
-        self.manifest['referenceHash'] = key
-        for unit in self.manifest['units']:
-            unit.update(referenceIds=['template-001'], referenceUse='Shared scale')
-        self.sync_fixture()
-        self.assertEqual(self.build(LAYOUT_REVIEW_PHASE='options').returncode, 0)
-        choices = self.site / 'choices.json'
-        saved = choices.read_bytes()
-        choices.unlink()
+    def test_orphan_board_does_not_turn_into_an_archived_project(self):
+        self.guard_slide_code()
+        meta = json.loads((self.project / 'deck.json').read_text())
+        del meta['layoutReview']
+        write_json(self.project / 'deck.json', meta)
+        write_json(self.project / 'out/choice-site/manifest.json', {'schemaVersion': 1})
+        self.assert_rejected(self.build(), 'reference offer')
+        self.assertFalse((self.project / 'executed').exists())
+
+    def test_component_demo_and_pick_redirect_before_loading_project_code(self):
+        self.guard_slide_code()
+        meta = json.loads((self.project / 'deck.json').read_text())
+        del meta['layoutReview']
+        write_json(self.project / 'deck.json', meta)
+        self.reference()
+        for args in [['suggest'], ['demo'], ['pick', '.', '--slide', '1', '--variant', 'A']]:
+            if len(args) == 1:
+                args.append('.')
+            result = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/variants.py'), *args],
+                                    cwd=self.project, env=self.env, text=True, capture_output=True)
+            self.assert_rejected(result, 'layout_review.py build')
+        historic = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/version_compare.py'), 'run',
+                                   str(self.project), '--engine', 'v1.17.0', '--runs', str(self.base / 'runs')],
+                                  capture_output=True, text=True, env=self.env)
+        self.assert_rejected(historic, 'installed native exporter')
+        self.assertFalse((self.base / 'runs').exists())
+        self.assertFalse((self.project / 'executed').exists())
+
+    def report_review(self):
+        run = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/check_report.py'), str(self.project)],
+                             env=self.env, capture_output=True, text=True)
+        checks = self.project / 'out/checks.json'
+        self.assertTrue(checks.is_file(), run.stdout + run.stderr)
+        return next(s for s in json.loads(checks.read_text())['sections'] if s['id'] == 'layout-review')
+
+    def test_reviewed_export_uses_selected_native_file_and_detects_replacements(self):
+        self.guard_slide_code()
+        meta = json.loads((self.project / 'deck.json').read_text())
+        meta['name'] = 'Native'
+        write_json(self.project / 'deck.json', meta)
+        # Both decisions below are synthetic fixtures limited to this temporary directory.
+        choice = self.run_cli('references', self.project, 'template-097')
+        self.require_success(choice)
+        offer = self.project / 'data/reference-offer.json'
+        write_json(self.project / 'data/reference-choice.json', {'schemaVersion': 1, 'choiceSource': 'user',
+                   'referenceIds': ['template-097'], 'offerHash': sha(offer)})
+        (self.project / 'data/source.md').write_text('Pilot review\nBudget agreed\n')
+        unit = {'id': 'pilot', 'title': 'Pilot review', 'text': 'Pilot review\nBudget agreed', 'variants': [
+            {'referenceId': 'template-097', 'fields': {'2': 'Pilot review', '5': 'Budget agreed'}, 'omitUnmappedText': True}]}
+        write_json(self.project / 'layout-spec.json', {'schemaVersion': 2, 'title': 'Gate QA',
+                                                      'contentFile': 'data/source.md', 'units': [unit]})
+        site = self.project / 'out/choice-site'
+        self.require_success(self.run_cli('build', 'layout-spec.json', '--out', site))
+        # The installed CLI bound this originally detached starter without a project-supplied executable.
+        self.env.pop('PITCH_SKILL')
         self.assert_rejected(self.build(), 'decision')
-        choices.write_bytes(saved)
-        result = self.build()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.base / 'Gate.pptx').is_file())
-        self.assertEqual(self.check().returncode, 0)
-        decision = self.project / 'data/reference-choice.json'
-        decision.write_bytes(decision.read_bytes() + b' ')
-        self.assert_rejected(self.build(), 'referenceHash')
+        manifest_file = site / 'manifest.json'
+        manifest = json.loads(manifest_file.read_text())
+        selected = manifest['units'][0]['variants'][0]
+        decision = {key: manifest[key] for key in ['boardId', 'contentHash', 'libraryHash']}
+        decision.update(schemaVersion=1, choiceSource='user', choices={'pilot': selected['id']}, comments={},
+                        manifestHash=sha(manifest_file), exportedAt='2026-11-30T12:00:00Z')
+        write_json(site / 'choices.json', decision)
+        self.assertNotEqual(self.check().returncode, 0, 'a decision without an exported PPTX cannot pass')
+        self.require_success(self.build())
+        deck = self.base / 'Native.pptx'
+        with zipfile.ZipFile(deck) as pptx:
+            page = pptx.read('ppt/slides/slide1.xml').decode()
+        self.assertIn('Budget agreed', page)
+        self.assertIn('Pilot review', page)
+        self.assertFalse((self.project / 'executed').exists())
+        check = self.check()
+        self.require_success(check)
+        self.assertEqual(json.loads(check.stdout)['boardId'], manifest['boardId'])
+        self.assertEqual(self.report_review()['status'], 'passed')
 
-    def test_final_copy_cannot_change_omit_or_append_a_claim_under_an_approved_title(self):
-        self.fixture()
-        key = select_reference(self.project, self.project / 'data/approved-library.json')
-        self.manifest['referenceHash'] = key
-        for unit in self.manifest['units']:
-            unit.update(referenceIds=['template-001'], referenceUse='Shared scale')
-        unit = self.manifest['units'][0]
-        body = 'Revenue reached 100 million'
-        unit['text'] = unit['title'] + '\n' + body
-        for variant in unit['variants']:
-            preview = self.site / variant['preview']
-            preview.write_text(preview.read_text().replace('</main>', f'<p>{body}</p></main>'))
-            variant['previewHash'] = sha(preview)
-        self.sync_fixture()
-        marker = "{size:28,id:'s1-title'})"
-        for actual in [body, 'Revenue reached 999 million', '', body + ' in cash']:
-            with self.subTest(actual=actual):
-                slide = self.slide_source.replace(marker, marker + f", L.text(1,2,10,1,'{actual}',{{size:18}})")
-                (self.project / 'slides.js').write_text(slide)
-                result = self.build()
-                if actual == body:
-                    self.assertEqual(result.returncode, 0, result.stderr)
+        custom = self.base / 'custom.pptx'
+        self.require_success(self.build(OUTFILE=str(custom), THEME='light'))
+        self.assertTrue(custom.is_file())
+        self.assertEqual((self.project / 'out-light/deck.html').read_bytes(), (self.project / 'out/deck.html').read_bytes())
+        self.assert_rejected(self.build(OUTFILE=str(self.base / 'bad.pdf')), 'OUTFILE')
+        for file in [custom, self.project / 'out/deck.html', self.project / 'out/slides.json',
+                     site / 'choices.json', self.project / 'data/source.md']:
+            with self.subTest(file=file.name):
+                original = file.read_bytes()
+                if file.name == 'choices.json':
+                    changed = dict(decision, choiceSource='agent')
+                    write_json(file, changed)
                 else:
-                    self.assert_rejected(result, 'body')
+                    file.write_bytes(original + b' changed')
+                self.assertNotEqual(self.check().returncode, 0, file)
+                file.write_bytes(original)
+        # A self-consistent outer hash does not approve different slide geometry.
+        receipt = self.project / 'out/native-export.json'
+        original_deck, original_receipt = custom.read_bytes(), receipt.read_bytes()
+        from io import BytesIO
+        rewritten = BytesIO()
+        with zipfile.ZipFile(custom) as src, zipfile.ZipFile(rewritten, 'w') as dst:
+            for info in src.infolist():
+                data = src.read(info)
+                if info.filename == 'ppt/slides/slide1.xml':
+                    self.assertIn(b'Pilot review', data)
+                    data = data.replace(b'Pilot review', b'Other layout')
+                dst.writestr(info, data)
+        custom.write_bytes(rewritten.getvalue())
+        forged = json.loads(original_receipt)
+        forged['sha256'] = sha(custom)
+        write_json(receipt, forged)
+        self.assertNotEqual(self.check().returncode, 0)
+        custom.write_bytes(original_deck)
+        receipt.write_bytes(original_receipt)
+        self.require_success(self.check())
+        self.assertFalse((self.project / 'executed').exists())
 
-    def test_options_phase_has_pending_html_and_obvious_draft_pptx_including_override(self):
-        self.fixture()
-        result = self.build(LAYOUT_REVIEW_PHASE='options', OUTFILE=str(self.base / 'requested.pptx'))
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertFalse((self.base / 'requested.pptx').exists())
-        draft = self.base / 'requested_DRAFT-layout-options.pptx'
-        self.assertTrue(draft.is_file(), result.stdout)
-        html = (self.project / 'out/deck.html').read_text()
-        self.assertIn('name="layout-review-status" content="pending"', html)
-        with zipfile.ZipFile(draft) as z:
-            core = z.read('docProps/core.xml').decode()
-            self.assertIn('DRAFT', core)
-            self.assertIn('pending', core.lower())
-        self.assert_rejected(self.check(), 'pending')
+        runs = self.base / 'version-runs'
+        comparison = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/version_compare.py'), 'run',
+                                     str(self.project), '--runs', str(runs), '--themes', 'dark'],
+                                    capture_output=True, text=True, env=self.env)
+        self.require_success(comparison)
+        run = next(runs.iterdir())
+        comparison_meta = json.loads((run / 'manifest.json').read_text())
+        self.assertEqual(comparison_meta['engine']['source'], 'installed-native')
+        self.assertIn('pptx-dark', comparison_meta['outputs'], comparison.stdout + comparison.stderr)
+        self.assertFalse((run / 'src/executed').exists())
+        self.assertEqual(json.loads((run / 'src/out/native-export.json').read_text())['boardId'], manifest['boardId'])
 
-    def test_user_choice_builds_final_and_is_recorded_in_slide_manifest(self):
-        self.fixture()
-        result = self.build()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue((self.base / 'Gate.pptx').exists())
-        slides = json.loads((self.project / 'out/slides.json').read_text())
-        self.assertEqual([s['layoutChoice'] for s in slides],
-                         [{'unitId': 'u1', 'variantId': 'library'}, {'unitId': 'u2', 'variantId': 'mixed'}])
-        self.assertIn('name="layout-review-status" content="approved"', (self.project / 'out/deck.html').read_text())
-        result = self.check()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(json.loads(result.stdout)['status'], 'approved')
-        result = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/check_report.py'), str(self.project)],
-                                capture_output=True, text=True, env=self.env)
-        report = json.loads((self.project / 'out/checks.json').read_text())
-        section = next(s for s in report['sections'] if s['id'] == 'layout-review')
-        self.assertEqual(section['status'], 'passed', result.stdout + result.stderr)
+        pdf = self.base / 'final.pdf'
+        pdf_command = ['bash', str(ROOT / 'scripts/pdf_export.sh'), str(self.project / 'out/deck.html'), str(pdf)]
+        self.require_success(subprocess.run(pdf_command, capture_output=True, text=True, env=self.env))
+        self.assertTrue(pdf.read_bytes().startswith(b'%PDF-'))
+        self.assert_rejected(subprocess.run(pdf_command, capture_output=True, text=True, env=self.env), 'overwrite')
+        previous = sha(pdf)
+        (self.project / 'data/source.md').write_text('User edited the source')
+        self.assert_rejected(subprocess.run([*pdf_command, '--overwrite', '--candidate'], capture_output=True,
+                                            text=True, env=self.env), 'contentHash')
+        self.assertEqual(sha(pdf), previous)
 
-    def test_missing_and_agent_decisions_are_rejected(self):
-        self.fixture()
-        (self.site / 'choices.json').unlink()
-        self.assert_rejected(self.build(), 'decision')
-        self.decision['choiceSource'] = 'agent'
-        self.sync_fixture()
-        self.assert_rejected(self.build(), 'choiceSource')
+    def test_safe_migration_preserves_custom_starters_and_projects_without_javascript(self):
+        cmd = [NODE, str(ROOT / 'templates/deck-starter/layout-review.js'), 'migrate', str(self.project)]
+        def status():
+            return json.loads(subprocess.check_output(cmd))['status']
+        self.assertEqual(status(), 'current')
+        (self.project / 'build.js').write_text('// own engine')
+        self.assertEqual(status(), 'custom')
+        self.assertEqual((self.project / 'build.js').read_text(), '// own engine')
+        for name in ['build.js', 'layout-review.js']:
+            (self.project / name).unlink()
+        self.assertEqual(status(), 'absent')
+        self.assertFalse((self.project / 'build.js').exists())
 
-    def test_stale_content_is_rejected(self):
-        self.fixture()
-        (self.project / 'data/source.md').write_text('First unit has 13 clients.\nSecond unit grows to 24 clients\n')
-        self.assert_rejected(self.build(), 'contentHash')
+    def test_references_upgrades_the_117_stock_engine_and_preserves_user_code(self):
+        for name in ['build.js', 'layout-review.js']:
+            historical = subprocess.run(['git', 'show', 'v1.17.0:templates/deck-starter/' + name],
+                                        cwd=ROOT, capture_output=True)
+            if historical.returncode:
+                self.skipTest('release tag v1.17.0 unavailable')
+            (self.project / name).write_bytes(historical.stdout)
+        self.guard_slide_code()
+        before = (self.project / 'slides.js').read_bytes()
+        self.require_success(self.run_cli('references', self.project, 'template-097'))
+        self.assertEqual((self.project / 'build.js').read_bytes(), (ROOT / 'templates/deck-starter/build.js').read_bytes())
+        self.assertEqual((self.project / 'slides.js').read_bytes(), before)
+        self.assert_rejected(self.build(), 'reference choice')
+        self.assertFalse((self.project / 'executed').exists())
 
-    def test_wrong_board_and_manifest_hash_are_rejected(self):
-        self.fixture()
-        self.decision['boardId'] = 'different-board'
-        self.sync_fixture()
-        self.assert_rejected(self.build(), 'boardId')
-        self.decision['boardId'] = self.manifest['boardId']
-        self.sync_fixture()
-        decision = json.loads((self.site / 'choices.json').read_text())
-        decision['manifestHash'] = '0' * 64
-        write_json(self.site / 'choices.json', decision)
-        self.assert_rejected(self.build(), 'manifestHash')
-
-    def test_mutated_unselected_preview_is_rejected(self):
-        self.fixture()
-        (self.site / 'previews/u1-figma.html').write_text('<p>Unapproved replacement</p>')
-        self.assert_rejected(self.build(), 'previewHash')
-
-    def test_optional_preview_image_is_frozen_and_checked(self):
-        self.fixture()
-        # Test image bytes stand in for a local actual render; no user approval.
-        image = self.site / 'previews/u1-library.png'
-        image.write_bytes(b'\x89PNG\r\n\x1a\nfixture-image')
-        variant = self.manifest['units'][0]['variants'][0]
-        variant.update(previewImage='previews/u1-library.png', previewImageHash=sha(image))
-        self.sync_fixture()
-        result = self.build()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        image.write_bytes(b'\x89PNG\r\n\x1a\nmutated-image')
-        self.assert_rejected(self.build(), 'previewImageHash')
-
-    def test_optional_preview_image_requires_hash_and_safe_local_path(self):
-        self.fixture()
-        variant = self.manifest['units'][0]['variants'][0]
-        variant['previewImage'] = 'previews/u1-library.png'
-        self.sync_fixture()
-        self.assert_rejected(self.build(), 'previewImageHash')
-        image = self.site / 'previews/u1-library.png'
-        image.write_bytes(b'\x89PNG\r\n\x1a\nfixture-image')
-        variant['previewImageHash'] = sha(image)
-        self.sync_fixture()
-        foreign = self.base / 'foreign.png'
-        shutil.copyfile(image, foreign)
-        image.unlink()
-        image.symlink_to(foreign)
-        self.assert_rejected(self.build(), 'outside')
-
-    def test_duplicate_decision_json_keys_are_rejected(self):
-        self.fixture()
-        decision = (self.site / 'choices.json').read_text()
-        (self.site / 'choices.json').write_text(decision.replace('"choiceSource": "user"', '"choiceSource": "agent", "choiceSource": "user"'))
-        self.assert_rejected(self.build(), 'duplicate')
-
-    def test_inactive_source_is_rejected_even_when_all_hashes_match(self):
-        self.fixture()
-        self.library['items'][1]['status'] = 'exclude'
-        self.sync_fixture()
-        self.assert_rejected(self.build(), 'active')
-
-    def test_changed_project_library_is_rejected(self):
-        self.fixture()
-        (self.project / 'data/approved-library.json').write_text('{}\n')
-        self.assert_rejected(self.build(), 'libraryHash')
-
-    def test_unknown_and_missing_decision_units_are_rejected(self):
-        self.fixture()
-        self.decision['choices']['unknown'] = 'library'
-        self.sync_fixture()
-        self.assert_rejected(self.build(), 'choices')
-        del self.decision['choices']['unknown']
-        del self.decision['choices']['u2']
-        self.sync_fixture()
-        self.assert_rejected(self.build(), 'choices')
-
-    def test_slide_choice_and_coverage_mismatch_are_rejected(self):
-        self.fixture()
-        (self.project / 'slides.js').write_text(self.slide_source.replace("variantId:'mixed'", "variantId:'figma'"))
-        self.assert_rejected(self.build(), 'layoutChoice')
-        (self.project / 'slides.js').write_text(self.slide_source.replace("unitId:'u2',variantId:'mixed'", "unitId:'u1',variantId:'library'"))
-        self.assert_rejected(self.build(), 'exactly once')
-        (self.project / 'slides.js').write_text(self.slide_source.replace("layoutChoice:{unitId:'u2',variantId:'mixed'},", ''))
-        self.assert_rejected(self.build(), 'layoutChoice')
-
-    def test_meta_hidden_slides_do_not_count_as_visible_coverage(self):
-        self.fixture()
-        self.meta['hidden'] = [2]
-        write_json(self.project / 'deck.json', self.meta)
-        self.assert_rejected(self.build(), 'coverage')
-
-    def test_forged_slide_number_cannot_hide_an_unreviewed_visible_slide_in_build(self):
-        self.fixture()
-        self.meta['hidden'] = [99]
-        write_json(self.project / 'deck.json', self.meta)
-        (self.project / 'slides.js').write_text(self.slide_source + """
-module.exports.S.push(()=>({n:99,els:[L.text(1,1,10,1,'UNREVIEWED VISIBLE SLIDE',{size:28})]}));
-""")
-        self.assert_rejected(self.build(), 'slide 3 layoutChoice')
-        self.assertFalse((self.base / 'Gate.pptx').exists())
-
-    def test_forged_serialized_slide_number_cannot_bypass_cli_visible_coverage(self):
-        self.fixture()
-        self.meta['hidden'] = [99]
-        write_json(self.project / 'deck.json', self.meta)
-        result = self.build()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        slides = json.loads((self.project / 'out/slides.json').read_text())
-        slides.append({'n': 99, 'hidden': False, 'title': 'UNREVIEWED VISIBLE SLIDE'})
-        write_json(self.project / 'out/slides.json', slides)
-        self.assert_rejected(self.check(), 'slide 3 layoutChoice')
-
-    def test_preview_symlink_cannot_escape_project(self):
-        self.fixture()
-        preview = self.site / 'previews/u1-library.html'
-        foreign = self.base / 'foreign.html'
-        shutil.copyfile(preview, foreign)
-        preview.unlink()
-        preview.symlink_to(foreign)
-        self.assert_rejected(self.build(), 'outside')
-
-    def test_legacy_decks_without_metadata_still_build_normally(self):
+    def test_legacy_decks_without_review_or_receipts_still_build_normally(self):
         meta = json.loads((self.project / 'deck.json').read_text())
         meta.pop('layoutReview', None)
         meta['name'] = 'Legacy'
         write_json(self.project / 'deck.json', meta)
-        result = self.build()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.require_success(self.build())
         self.assertTrue((self.base / 'Legacy.pptx').is_file())
+        self.assertEqual(json.loads(self.check().stdout)['status'], 'legacy')
         self.assertNotIn('layout-review-status', (self.project / 'out/deck.html').read_text())
 
-    def test_report_contains_separate_failing_layout_review_section_for_options(self):
-        self.fixture()
-        result = self.build(LAYOUT_REVIEW_PHASE='options')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        result = subprocess.run([os.environ.get('PITCH_PYTHON', 'python3'), '-I', str(ROOT / 'scripts/check_report.py'), str(self.project)],
-                                capture_output=True, text=True, env=self.env)
-        report = json.loads((self.project / 'out/checks.json').read_text())
-        section = next(s for s in report['sections'] if s['id'] == 'layout-review')
-        self.assertEqual(section['status'], 'failed', result.stdout + result.stderr)
-        self.assertIn('pending', section['result'].lower())
-
-    def test_real_board_cli_output_is_accepted_by_final_gate(self):
-        self.fixture()
-        select_reference(self.project, self.project / 'data/approved-library.json')
-        for unit in self.manifest['units']:
-            unit.update(referenceIds=['template-001'], referenceUse='Shared scale')
-        spec = {'schemaVersion': 1, 'title': 'Prepared options', 'contentFile': 'data/source.md',
-                'units': self.manifest['units']}
-        for unit in spec['units']:
-            for variant in unit['variants']:
-                variant['preview'] = 'out/choice-site/' + variant['preview']
-                variant.pop('previewHash')
-        write_json(self.project / 'spec.json', spec)
-        board = self.project / 'out/prepared-board'
-        result = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/layout_review.py'), 'build',
-                                 str(self.project / 'spec.json'), '--out', str(board),
-                                 '--library', str(self.project / 'data/approved-library.json')], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        manifest = json.loads((board / 'manifest.json').read_text())
-        self.decision.update({k: manifest[k] for k in ('boardId', 'contentHash', 'libraryHash')})
-        self.decision['manifestHash'] = sha(board / 'manifest.json')
-        write_json(board / 'choices.json', self.decision)
-        self.meta['layoutReview'].update(manifest='out/prepared-board/manifest.json', decision='out/prepared-board/choices.json')
-        write_json(self.project / 'deck.json', self.meta)
-        result = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/layout_review.py'), 'check', str(board),
-                                 '--decision', str(board / 'choices.json'), '--project', str(self.project)], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        result = self.build()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        result = self.check()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    def test_stock_demo_can_build_draft_for_installer_and_gallery(self):
+        result = subprocess.run(['zsh', str(ROOT / 'scripts/stock_demo.sh'), 'stock', 'Gallery', 'Stock'],
+                                cwd=self.base, env=self.env, capture_output=True, text=True)
+        self.require_success(result)
+        self.assertTrue((self.base / 'Stock_DRAFT-layout-options.pptx').is_file())
+        self.assertFalse((self.base / 'Stock.pptx').is_file())
+        self.assertIn('content="pending"', (self.base / 'stock/out/deck.html').read_text())
+        check = subprocess.run([NODE, str(ROOT / 'templates/deck-starter/layout-review.js'), 'check', str(self.base / 'stock')],
+                               text=True, capture_output=True)
+        self.assert_rejected(check, 'pending')
 
     def test_new_deck_copies_registry_and_initializes_required_options(self):
         result = subprocess.run(['zsh', str(ROOT / 'scripts/new_deck.sh'), 'new-project', 'New project', 'New_project'],
@@ -426,6 +338,12 @@ class PdfGuardTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('--candidate', result.stderr)
         self.assertFalse((self.root / 'out.pdf').exists())
+
+    def test_detached_native_preview_needs_its_source_project(self):
+        self.html.write_text('<meta name="layout-review-format" content="native">')
+        result = self.export('--candidate')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('layout_review.py export', result.stderr)
 
     @unittest.skipUnless(Path('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome').exists() or shutil.which('chromium'), 'Chrome not installed')
     def test_candidate_and_legacy_generic_export_work_with_overwrite(self):

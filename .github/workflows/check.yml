@@ -56,7 +56,7 @@ jobs:
       - name: Tools for a clean install
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y zsh poppler-utils >/dev/null
+          sudo apt-get install -y zsh poppler-utils libreoffice-impress >/dev/null
           command -v google-chrome || command -v chromium
       - name: Cold setup and full demo
         run: zsh scripts/setup.sh --mode lite --no-3d --no-mcp --selftest

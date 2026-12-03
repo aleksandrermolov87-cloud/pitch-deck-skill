@@ -1,9 +1,11 @@
-// Portable final-build gate. Node built-ins only; copied into every new deck.
+// Shared entry point for the starter, archived projects and the installed report CLI.
 // CLI: node layout-review.js check <project> — JSON result, nonzero for pending/invalid.
 // A JSON choiceSource claim is checked, not a cryptographic proof of human identity.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
+const { spawnSync } = require('child_process');
 
 const fail = message => { throw new Error(`layout review: ${message}`); };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -95,157 +97,145 @@ function checkCopy(blocks) {
   }
 }
 
-function checkReferenceUse(unit, selection) {
-  if (!selection) return;
-  if (!Array.isArray(unit.referenceIds) || !unit.referenceIds.length ||
-      unit.referenceIds.some(id => !selection.referenceIds.includes(id)) || !nonempty(unit.referenceUse))
-    fail(`unit ${unit.id}: name the chosen reference and the composition detail carried into this slide`);
+// Editable slide scripts belong only to old projects without a review and stock QA.
+const reviewArtifacts = [
+  'data/reference-offer.json', 'data/reference-choice.json', 'out/reference-options.html',
+  'out/choice-site/manifest.json', 'out/native-export.json',
+];
+
+function requiresNative(project, meta) {
+  return Object.hasOwn(meta, 'layoutReview') || reviewArtifacts.some(file => fs.existsSync(path.join(project, file)));
 }
 
-function checkBoard(project, config, selection) {
-  for (const field of ['manifest', 'decision', 'contentFile', 'libraryFile'])
-    if (!nonempty(config[field])) fail(`layoutReview.${field}: required`);
-  const manifestFile = fileInside(project, config.manifest, 'manifest');
-  const site = path.dirname(manifestFile);
-  const manifest = readJson(manifestFile, 'manifest');
-  const decision = readJson(fileInside(project, config.decision, 'decision'), 'decision');
-  if (selection || manifest.referenceHash) {
-    selection ||= checkReferences(project, config);
-    hashMatches(selection.referenceHash, manifest.referenceHash, 'manifest.referenceHash');
-  }
-  if (manifest.schemaVersion !== 1) fail('manifest.schemaVersion: expected 1');
-  if (decision.schemaVersion !== 1) fail('decision.schemaVersion: expected 1');
-  if (decision.choiceSource !== 'user') fail('decision.choiceSource: must be user; agents cannot approve layouts');
-  if (!nonempty(manifest.boardId) || decision.boardId !== manifest.boardId) fail('decision.boardId: mismatch');
-  hashMatches(digest(fs.readFileSync(manifestFile)), decision.manifestHash, 'decision.manifestHash');
-  if (manifest.contentFile !== config.contentFile) fail('manifest.contentFile: does not match deck.json');
-  const content = fs.readFileSync(fileInside(project, config.contentFile, 'contentFile'));
-  hashMatches(digest(content), manifest.contentHash, 'contentHash');
-  hashMatches(manifest.contentHash, decision.contentHash, 'decision.contentHash');
-  const frozenLibrary = fs.readFileSync(fileInside(site, 'library.json', 'board library'));
-  const projectLibrary = fs.readFileSync(fileInside(project, config.libraryFile, 'project library'));
-  hashMatches(digest(frozenLibrary), manifest.libraryHash, 'board libraryHash');
-  hashMatches(digest(projectLibrary), manifest.libraryHash, 'project libraryHash');
-  hashMatches(manifest.libraryHash, decision.libraryHash, 'decision.libraryHash');
-  const library = readJson(fileInside(site, 'library.json', 'board library'), 'library');
-  if (!object(library) || library.schemaVersion !== 1 || !Array.isArray(library.items)) fail('library: invalid schema');
-  const sources = new Map();
-  for (const item of library.items) {
-    if (!object(item) || !nonempty(item.id) || sources.has(item.id)) fail('library: missing or duplicate source id');
-    sources.set(item.id, item);
-  }
-  if (!Array.isArray(manifest.units) || !manifest.units.length) fail('manifest.units: expected nonempty array');
-  if (!object(decision.choices)) fail('decision.choices: expected an object');
-  if (!object(decision.comments)) fail('decision.comments: expected an object');
-  if (!nonempty(decision.exportedAt) || !Number.isFinite(Date.parse(decision.exportedAt))) fail('decision.exportedAt: expected date');
-  const units = new Map();
-  for (const unit of manifest.units) {
-    if (!object(unit) || !nonempty(unit.id) || units.has(unit.id)) fail('manifest.units: missing or duplicate unit id');
-    checkReferenceUse(unit, selection);
-    if (!nonempty(unit.title) || !nonempty(unit.text)) fail(`unit ${unit.id}: title and text required`);
-    if (!Array.isArray(unit.variants) || unit.variants.length < 3) fail(`unit ${unit.id}: at least three variants required`);
-    const variants = new Map(), layouts = new Set(), hashes = new Set(), kinds = new Set();
-    for (const variant of unit.variants) {
-      if (!object(variant) || !nonempty(variant.id) || variants.has(variant.id)) fail(`unit ${unit.id}: missing or duplicate variant id`);
-      if (Object.hasOwn(variant, 'visibleCopy') && !nonempty(variant.visibleCopy)) fail(`variant ${variant.id}: visibleCopy must be text`);
-      if (!nonempty(variant.label) || !nonempty(variant.layoutKey)) fail(`variant ${variant.id}: label and layoutKey required`);
-      if (layouts.has(variant.layoutKey)) fail(`unit ${unit.id}: different layoutKey values required`);
-      if (!['library', 'figma', 'mixed'].includes(variant.kind)) fail(`variant ${variant.id}: invalid kind`);
-      if (!Array.isArray(variant.sourceIds) || !variant.sourceIds.length || new Set(variant.sourceIds).size !== variant.sourceIds.length)
-        fail(`variant ${variant.id}: sourceIds must be nonempty and unique`);
-      const collections = new Set();
-      for (const id of variant.sourceIds) {
-        const source = sources.get(id);
-        if (!source || source.status !== 'reference') fail(`variant ${variant.id}: source ${id} is not active (status reference required)`);
-        collections.add(source.collection);
-      }
-      if (selection) {
-        for (const family of collections) {
-          const anchors = unit.referenceIds.filter(ref => sources.get(ref)?.collection === family);
-          if (anchors.length && !anchors.some(ref => variant.sourceIds.includes(ref)))
-            fail(`variant ${variant.id}: use a selected source from ${family}`);
+function projectMeta(project) {
+  return fs.existsSync(path.join(project, 'deck.json'))
+    ? readJson(fileInside(project, 'deck.json', 'deck.json'), 'deck.json') : {};
+}
+
+function configOf(meta) {
+  const config = meta.layoutReview ?? {};
+  if (!object(config)) fail('layoutReview: expected an object');
+  return config;
+}
+
+// new_deck.sh records the installation used to create the project. Detached copies
+// can use a standard installation or point PITCH_SKILL at a compatible checkout.
+const starterInstallation = null;
+
+function bindInstallation(source, root) {
+  return source.replace('const starterInstallation = null;', () => 'const starterInstallation = ' + JSON.stringify(root) + ';');
+}
+
+function migrate(project) {
+  // Check known engine bytes, never execute a project's code or overwrite its custom engine.
+  const legacy = {
+    'build.js': 'aa75bb5eafc40274208ad98f4e77a6d415876d67ec0a15cb7156346a6cff25ff',
+    'layout-review.js': '4c9fb0fa62d8aa2e15dcfc25b52584e6aad92a85e33ba8dc64c13db46d48430e',
+  };
+  if (!Object.keys(legacy).some(name => fs.existsSync(path.join(project, name)))) return { status: 'absent' };
+  const root = path.resolve(__dirname, '../..');
+  if (path.basename(__dirname) !== 'deck-starter' || !fs.existsSync(path.join(root, 'scripts/layout_review.py')))
+    fail('migrate: use the installed templates/deck-starter/layout-review.js');
+  const pending = new Map();
+  for (const [name, oldHash] of Object.entries(legacy)) {
+    const file = path.join(project, name);
+    const original = fs.readFileSync(path.join(__dirname, name), 'utf8');
+    // A project may have been created by another 1.18 installation.
+    const normalize = value => name === 'layout-review.js'
+      ? value.replace(/^const starterInstallation = (?:"(?:[^"\\]|\\.)*"|null);$/m, 'const starterInstallation = null;') : value;
+    if (fs.existsSync(file) && fs.lstatSync(file).isFile()) {
+      const current = fs.readFileSync(file, 'utf8');
+      if (normalize(current) === normalize(original)) {
+        // Calling the installed CLI binds a detached stock starter to that installation.
+        if (name === 'layout-review.js' && fs.realpathSync(file) !== fs.realpathSync(path.join(__dirname, name))) {
+          const bound = bindInstallation(original, root);
+          if (current !== bound) pending.set(name, bound);
         }
+        continue;
       }
-      const required = variant.kind === 'mixed' ? ['templates', 'figma'] : [variant.kind === 'library' ? 'templates' : 'figma'];
-      if (collections.size !== required.length || required.some(c => !collections.has(c))) fail(`variant ${variant.id}: source collections do not match kind`);
-      const preview = fileInside(site, variant.preview, `preview ${unit.id}/${variant.id}`);
-      hashMatches(digest(fs.readFileSync(preview)), variant.previewHash, `previewHash ${unit.id}/${variant.id}`);
-      if (Object.hasOwn(variant, 'previewImage') || Object.hasOwn(variant, 'previewImageHash')) {
-        if (!nonempty(variant.previewImage) || !nonempty(variant.previewImageHash)) fail(`variant ${variant.id}: previewImage and previewImageHash must be provided together`);
-        const previewImage = fileInside(site, variant.previewImage, `previewImage ${unit.id}/${variant.id}`);
-        hashMatches(digest(fs.readFileSync(previewImage)), variant.previewImageHash, `previewImageHash ${unit.id}/${variant.id}`);
+      if (digest(current) === oldHash) {
+        pending.set(name, name === 'layout-review.js' ? bindInstallation(original, root) : original);
+        continue;
       }
-      if (hashes.has(variant.previewHash)) fail(`unit ${unit.id}: different preview bytes required`);
-      variants.set(variant.id, variant); layouts.add(variant.layoutKey); hashes.add(variant.previewHash); kinds.add(variant.kind);
     }
-    if (['library', 'figma', 'mixed'].some(k => !kinds.has(k))) fail(`unit ${unit.id}: library, figma and mixed variants required`);
-    if (!Object.hasOwn(decision.choices, unit.id) || !variants.has(decision.choices[unit.id])) fail(`decision.choices: missing or unknown variant for ${unit.id}`);
-    units.set(unit.id, { ...unit, variants });
+    return { status: 'custom', message: 'Custom or older build scripts preserved. Use layout_review.py export for the native PowerPoint.' };
   }
-  if (Object.keys(decision.choices).some(id => !units.has(id)) || Object.keys(decision.choices).length !== units.size)
-    fail('decision.choices: must cover every unit exactly once, without unknown ids');
-  for (const [id, comment] of Object.entries(decision.comments))
-    if (!units.has(id) || typeof comment !== 'string') fail('decision.comments: unknown unit or non-string comment');
-  if (selection) {
-    const used = new Set([...units.values()].flatMap(unit => unit.referenceIds));
-    if (selection.referenceIds.some(id => !used.has(id))) fail('every selected reference must be used on a slide');
-  }
-  return { manifest, decision, units };
+  if (!pending.size) return { status: 'current' };
+  const tmp = fs.mkdtempSync(path.join(project, '.pitch-engine-'));
+  try {
+    for (const [name, source] of pending) fs.writeFileSync(path.join(tmp, name), source);
+    // Install the gate before the builder. Both replacements use atomic renames.
+    for (const name of ['layout-review.js', 'build.js']) {
+      if (pending.has(name)) fs.renameSync(path.join(tmp, name), path.join(project, name));
+    }
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  return { status: pending.has('build.js') ? 'migrated' : 'current' };
 }
 
-function slideTexts(slide) {
-  const elements = slide.els ? slide.els.filter(el => el.t === 'text') : (slide.texts || []);
-  return elements.map(el => ({ id: el.id || '', text: el.runs.map(run => typeof run === 'string' ? run : run.t).join('') }));
+function runtime() {
+  const candidates = [];
+  if (process.env.PITCH_SKILL) {
+    if (!path.isAbsolute(process.env.PITCH_SKILL)) fail('PITCH_SKILL: expected an absolute skill installation path');
+    candidates.push(process.env.PITCH_SKILL);
+  } else {
+    // When the report calls the installed gate, use the same release as the report.
+    if (path.basename(__dirname) === 'deck-starter' && path.basename(path.dirname(__dirname)) === 'templates')
+      candidates.push(path.resolve(__dirname, '../..'));
+    if (starterInstallation) candidates.push(starterInstallation);
+    for (const home of ['.agents', '.codex', '.claude', '.zcode'])
+      candidates.push(path.join(os.homedir(), home, 'skills', 'pitch-deck-skill'));
+  }
+  for (const root of candidates) {
+    const cli = path.join(root, 'scripts/layout_review.py'), python = path.join(root, '.venv/bin/python');
+    if (!fs.existsSync(cli) || !fs.existsSync(path.join(root, 'scripts/native_pages.py')) ||
+        !fs.existsSync(path.join(root, 'reference/curated-library/catalog.json'))) continue;
+    try { fs.accessSync(python, fs.constants.X_OK); } catch { continue; }
+    return { python, cli };
+  }
+  fail('install pitch-deck-skill 1.18 or newer, run scripts/setup.sh, or set PITCH_SKILL to its installed directory');
 }
 
-function checkLayoutReview({ project, meta, slides, selection, phase = process.env.LAYOUT_REVIEW_PHASE || 'final' }) {
-  if (!Object.hasOwn(meta, 'layoutReview')) return { status: 'legacy', required: false };
-  if (!object(meta.layoutReview) || meta.layoutReview.required !== true) fail('layoutReview.required: must be true for initialized projects');
-  if (!['final', 'options'].includes(phase)) fail('LAYOUT_REVIEW_PHASE: use final (default) or options');
-  if (Object.hasOwn(meta.layoutReview, 'referenceChoice') && meta.layoutReview.referenceChoice !== true)
-    fail('layoutReview.referenceChoice: expected true');
-  if (meta.layoutReview.referenceChoice === true) selection ??= checkReferences(project, meta.layoutReview);
-  if (selection && Array.isArray(slides)) {
-    const blocks = [];
-    slides.forEach((slide, i) => {
-      for (const el of slideTexts(slide)) blocks.push([`slide ${i + 1} ${el.id || 'text'}`, el.text]);
-    });
-    checkCopy(blocks);
-  }
-  if (phase === 'options') return { status: 'pending', required: true, phase: 'options' };
-  const { manifest, decision, units } = checkBoard(project, meta.layoutReview, selection);
-  if (!Array.isArray(slides)) fail('slides: expected an array');
-  const covered = new Set();
-  slides.forEach((slide, i) => {
-    // PPTX visibility and serialized numbering use the actual array position.
-    // A caller-supplied slide.n must never exempt a different visible slide.
-    const n = i + 1;
-    if (slide.hidden || (meta.hidden || []).includes(n)) return;
-    const choice = slide.layoutChoice;
-    if (!object(choice) || !units.has(choice.unitId) || decision.choices[choice.unitId] !== choice.variantId)
-      fail(`slide ${n} layoutChoice: missing, unknown, or different from the user's choice`);
-    if (manifest.referenceHash) {
-      const texts = slideTexts(slide);
-      const titles = texts.filter(el => /-title$/.test(el.id));
-      const normalize = value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
-      const visible = (titles.length ? titles : texts).map(el => el.text).join(' ');
-      const unit = units.get(choice.unitId);
-      if (!normalize(visible).includes(normalize(unit.title)))
-        fail(`slide ${n}: visible title differs from the title reviewed by the user`);
-      const variant = unit.variants.get(choice.variantId);
-      // Older boards store only the canonical unit copy, with or without the title.
-      const canonical = normalize(unit.text).startsWith(normalize(unit.title)) ? unit.text : unit.title + ' ' + unit.text;
-      const expected = variant.visibleCopy ?? canonical;
-      const copy = value => value.normalize('NFC').replace(/\s+/gu, ' ').trim();
-      if (copy(texts.map(el => el.text).join(' ')) !== copy(expected))
-        fail(`slide ${n}: final body text differs from the approved variant; rebuild the board after editing copy`);
-    }
-    if (covered.has(choice.unitId)) fail(`layoutChoice coverage: unit ${choice.unitId} must appear exactly once`);
-    covered.add(choice.unitId);
-  });
-  if (covered.size !== units.size) fail('layoutChoice coverage: visible slides must cover every unit exactly once');
-  return { status: 'approved', required: true, phase: 'final', boardId: manifest.boardId,
-    manifestHash: decision.manifestHash, contentHash: manifest.contentHash, libraryHash: manifest.libraryHash, units: units.size };
+function nativeCommand(project, config, command, flags) {
+  const manifest = fileInside(project, config.manifest || 'out/choice-site/manifest.json', 'board manifest');
+  if (path.basename(manifest) !== 'manifest.json') fail('board manifest: expected manifest.json');
+  const board = readJson(manifest, 'board manifest');
+  if (config.contentFile && config.contentFile !== board.contentFile)
+    fail('board contentFile differs from deck.json; build the board using the current source');
+  const decision = fileInside(project, config.decision || 'out/choice-site/choices.json', 'decision');
+  const { python, cli } = runtime();
+  const result = spawnSync(python, ['-I', cli, command, path.dirname(manifest), '--project', project, '--decision', decision, ...flags],
+    { cwd: project, encoding: 'utf8' });
+  if (result.error) fail(result.error.message);
+  if (result.status !== 0) fail((result.stderr || result.stdout || 'native layout command failed').trim());
+  return JSON.parse(result.stdout);
+}
+
+function buildNative(project, meta) {
+  const config = configOf(meta);
+  checkReferences(project, config);
+  if ((process.env.LAYOUT_REVIEW_PHASE || 'final') !== 'final')
+    fail('build layout options with layout_review.py build after choosing the references');
+  if (process.env.ONLY)
+    fail('ONLY: open the individual approved page in the choice board; node build.js exports the full decision');
+  const theme = process.env.THEME || 'source';
+  if (!['source', 'dark', 'light'].includes(theme)) fail('THEME: use source, light or dark');
+  if (process.env.THEME || process.env.BOTH_THEMES)
+    console.error('The approved original page styling is preserved in each named export.');
+  const suffix = theme === 'light' ? '_светлая' : (process.env.BOTH_THEMES ? '_темная' : '');
+  if (!nonempty(meta.name) || path.basename(meta.name) !== meta.name || meta.name.includes('\\')) fail('deck.name: expected a filename');
+  const file = path.resolve(process.env.OUTFILE || path.join(project, '..', meta.name + suffix + '.pptx'));
+  if (!/\.pptx$/i.test(file)) fail('OUTFILE: expected .pptx');
+  nativeCommand(project, config, 'export', ['--out', file]);
+  const result = nativeCommand(project, config, 'check', ['--exported']);
+  console.log('ok', file, `${result.units} слайдов`);
+}
+
+function checkLayoutReview({ project, meta, phase = process.env.LAYOUT_REVIEW_PHASE || 'final' }) {
+  // A copied 1.17 build.js can still import this API. Never approve its authored geometry.
+  if (requiresNative(project, meta)) fail('use the current build.js or layout_review.py export for source-page layouts');
+  if (phase === 'options' || meta.testFixture === 'stock-demo')
+    return { status: 'pending', required: true, phase: 'options' };
+  return { status: 'legacy', required: false };
 }
 
 function draftFile(file, review) {
@@ -253,7 +243,7 @@ function draftFile(file, review) {
   return file.replace(/(?:_DRAFT-layout-options)?\.pptx$/i, '_DRAFT-layout-options.pptx');
 }
 
-module.exports = { checkReferences, checkLayoutReview, draftFile };
+module.exports = { checkReferences, requiresNative, buildNative, checkLayoutReview, draftFile };
 
 if (require.main === module) {
   try {
@@ -263,26 +253,48 @@ if (require.main === module) {
       console.log(JSON.stringify({status:'passed'}));
       return;
     }
+    if (command === 'migrate' && dir && !extra.length) {
+      console.log(JSON.stringify(migrate(fs.realpathSync(dir))));
+      return;
+    }
     if (command === 'references' && dir && !extra.length) {
       const project = fs.realpathSync(dir);
-      const config = fs.existsSync(path.join(project, 'deck.json')) ? readJson(path.join(project, 'deck.json'), 'deck.json').layoutReview : {};
+      const config = configOf(projectMeta(project));
       console.log(JSON.stringify(checkReferences(project, config)));
       return;
     }
-    if (command !== 'check' || !dir || extra.length) fail('usage: node layout-review.js check <project>');
-    const project = fs.realpathSync(dir);
-    const meta = readJson(fileInside(project, 'deck.json', 'deck.json'), 'deck.json');
-    if (Object.hasOwn(meta, 'layoutReview')) {
-      for (const out of ['out', 'out-light']) {
-        const html = path.join(project, out, 'deck.html');
-        if (fs.existsSync(html) && /<meta\s+name="layout-review-status"\s+content="pending"\s*\/?\s*>/i.test(fs.readFileSync(html, 'utf8')))
-          fail(`${out}/deck.html: pending options build; final build required`);
+    if (command === 'export-pdf' && dir && extra.length >= 1 && extra.length <= 2) {
+      const project = fs.realpathSync(dir);
+      const file = path.resolve(extra[0]);
+      const meta = projectMeta(project);
+      if (!requiresNative(project, meta)) {
+        console.log('legacy');
+        return;
       }
+      if (!/\.pdf$/i.test(file) || (extra[1] && extra[1] !== '--overwrite')) fail('export-pdf: expected OUTPUT.pdf [--overwrite]');
+      const config = configOf(meta);
+      checkReferences(project, config);
+      nativeCommand(project, config, 'check', ['--exported']);
+      const flags = ['--out', file];
+      if (!extra[1]) flags.push('--no-overwrite');
+      nativeCommand(project, config, 'export', flags);
+      console.log(file);
+      return;
     }
-    const slidesFile = path.join(project, 'out/slides.json');
-    const slides = fs.existsSync(slidesFile) ? JSON.parse(fs.readFileSync(slidesFile, 'utf8')) : [];
-    const result = checkLayoutReview({ project, meta, slides, phase: 'final' });
-    console.log(JSON.stringify(result));
+    if (!['check', 'component-options', 'workflow'].includes(command) || !dir || extra.length)
+      fail('usage: node layout-review.js check <project>');
+    const project = fs.realpathSync(dir);
+    const meta = projectMeta(project);
+    if (requiresNative(project, meta)) {
+      const config = configOf(meta);
+      checkReferences(project, config);
+      if (command === 'workflow') { console.log(JSON.stringify({ status: 'native' })); return; }
+      if (command === 'component-options') fail('use layout_review.py build for options from the selected reference pages');
+      console.log(JSON.stringify(nativeCommand(project, config, 'check', ['--exported'])));
+    } else {
+      if (command === 'check' && meta.testFixture === 'stock-demo') fail('pending stock QA draft');
+      console.log(JSON.stringify({ status: 'legacy', required: false }));
+    }
   } catch (error) {
     console.log(JSON.stringify({ status: 'failed', error: error.message }));
     process.exitCode = 1;

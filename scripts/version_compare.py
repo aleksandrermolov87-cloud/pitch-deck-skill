@@ -164,14 +164,14 @@ CHECKS_FROM = f"навык {open(os.path.join(SKILL, 'VERSION')).read().strip()}
 
 
 # ═════ run ═════
-def copy_review_inputs(src, work):
+def copy_review_inputs(src, work, native=False):
     """The approved board lives under out/ but is an input to a reproducible build."""
     root, target = Path(src).resolve(), Path(work).resolve()
     meta = root / 'deck.json'
     if not meta.is_file():
         return
     config = json.loads(meta.read_text()).get('layoutReview') or {}
-    if not config.get('manifest'):
+    if not config.get('manifest') and not native:
         return
     def keep(relative):
         source = (root / relative).resolve()
@@ -183,17 +183,22 @@ def copy_review_inputs(src, work):
             shutil.copy2(source, dest)
         return source
 
-    manifest = keep(config['manifest'])
+    manifest_rel = Path(config.get('manifest', 'out/choice-site/manifest.json'))
+    manifest = keep(manifest_rel)
     if not manifest.is_file():
         return  # The builder will report the missing choice normally.
     for field in ('decision', 'contentFile', 'libraryFile'):
         if config.get(field):
             keep(config[field])
-    site = Path(config['manifest']).parent
+    if native:
+        keep(config.get('decision', 'out/choice-site/choices.json'))
+    site = manifest_rel.parent
     keep(site / 'library.json')
+    if native:
+        keep(site / 'index.html')
     for unit in json.loads(manifest.read_text()).get('units', []):
         for variant in unit['variants']:
-            for field in ('preview', 'previewImage'):
+            for field in ('originalImage', 'preview', 'previewImage'):
                 if field in variant:
                     keep(site / variant[field])
 
@@ -202,6 +207,14 @@ def cmd_run(a):
     src = os.path.abspath(a.src)
     if not os.path.isfile(os.path.join(src, 'slides.js')):
         sys.exit(f'{src}: не проект деки (нет slides.js)')
+    gate = os.path.join(SKILL, 'templates', 'deck-starter', 'layout-review.js')
+    rc, message = sh(['node', gate, 'workflow', src])
+    if rc:
+        sys.exit(message.strip())
+    native = json.loads(message)['status'] == 'native'
+    if native and a.engine not in {'deck', 'skill'}:
+        sys.exit('Reviewed pages use the installed native exporter. Use --engine skill for a new run '
+                 'or version_compare.py compare for existing historical runs.')
     themes = [t.strip() for t in a.themes.split(',') if t.strip()]
     if any(t not in ('dark', 'light') for t in themes):
         sys.exit('--themes: dark, light')
@@ -212,17 +225,22 @@ def cmd_run(a):
     os.makedirs(run)                                   # существует — FileExistsError: прошлые прогоны не перезаписываются
     work = os.path.join(run, 'src')
     shutil.copytree(src, work, symlinks=True, ignore=shutil.ignore_patterns(*SKIP))
-    copy_review_inputs(src, work)
+    copy_review_inputs(src, work, native)
     eng = {'source': a.engine}
-    if a.engine == 'skill':
-        for e in ENGINE:
+    if a.engine == 'skill' or native:
+        active_engine = ['build.js', 'layout-review.js', 'render.sh'] if native else ENGINE
+        for e in active_engine:
             p, q = os.path.join(SKILL, 'templates', 'deck-starter', e), os.path.join(work, e)
-            if os.path.isdir(q):
+            if os.path.islink(q):
+                os.unlink(q)
+            elif os.path.isdir(q):
                 shutil.rmtree(q)
             (shutil.copytree if os.path.isdir(p) else shutil.copy2)(p, q)
         _, c = sh(['git', '-C', SKILL, 'rev-parse', 'HEAD'])
         _, d = sh(['git', '-C', SKILL, 'status', '--porcelain', '--', 'templates/deck-starter'])
         eng.update(commit=c.strip()[:12], version=open(os.path.join(SKILL, 'VERSION')).read().strip(), dirty=bool(d.strip()))
+        if native:
+            eng['source'] = 'installed-native'
     elif a.engine != 'deck':
         rc, c = sh(['git', '-C', SKILL, 'rev-parse', '--verify', f'{a.engine}^{{commit}}'])
         if rc:
@@ -258,7 +276,9 @@ def cmd_run(a):
     man = {'id': rid, 'label': label, 'created': dt.datetime.now().isoformat(timespec='seconds'), 'src': src,
            'themes': themes, 'engine': eng, 'environment': environment(theme), 'checks': [], 'slides': {}, 'outputs': {}}
     C = man['checks']
-    if a.regen_bg:
+    if native:
+        C.append(check('bg', 'skipped', 'native source pages', 'фоны сохранены из выбранных оригиналов'))
+    elif a.regen_bg:
         rc, o = sh([PY, '-I', 'bg.py'], cwd=work)
         C.append(check('bg', 'passed' if rc == 0 else 'failed', 'bg.py (версия сборщика из прогона)', 'подложки img/bg_*.jpg', o.strip()[-300:]))
     else:
@@ -269,8 +289,11 @@ def cmd_run(a):
     for th in themes:
         out = 'out-light' if th == 'light' else 'out'
         pptx = os.path.join(run, 'pptx', f"{re.sub(r'[^\w.-]+', '_', name)}_{th}.pptx")
-        rc, o = sh(['node', 'build.js'], cwd=work, env={**os.environ, 'THEME': th, 'OUTFILE': pptx})
-        C.append(check(f'build-{th}', 'passed' if rc == 0 and os.path.isfile(pptx) else 'failed', 'node build.js (pptxgenjs)',
+        build_env = {**os.environ, 'THEME': th, 'OUTFILE': pptx}
+        if native:
+            build_env['PITCH_SKILL'] = SKILL
+        rc, o = sh(['node', 'build.js'], cwd=work, env=build_env)
+        C.append(check(f'build-{th}', 'passed' if rc == 0 and os.path.isfile(pptx) else 'failed', 'layout_review.py export' if native else 'node build.js (pptxgenjs)',
                        f'вся дека, тема {th}', o.strip().splitlines()[-1][:300] if o.strip() else ''))
         if rc:
             C.append(check(f'render-{th}', 'not_run', 'render.sh (headless Chrome)', f'тема {th}', 'сборка не удалась'))
