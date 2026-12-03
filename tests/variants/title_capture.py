@@ -37,7 +37,19 @@ const S=[
             self.assertNotEqual(pending.returncode, 0)
             self.assertIn('reference offer', pending.stderr)
             self.assertFalse((src / 'out/variants').exists())
+            # Keep the no-review fixture independent of the reference offer.
+            archived = root / 'archived'
+            shutil.copytree(src, archived, symlinks=True)
+            meta_file = archived / 'deck.json'
+            meta = json.loads(meta_file.read_text())
+            del meta['layoutReview']
+            meta_file.write_text(json.dumps(meta))
             select_reference(src, library)
+            native = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertNotEqual(native.returncode, 0)
+            self.assertIn('layout_review.py build', native.stderr)
+            self.assertFalse((src / 'out/variants').exists())
+            command = [sys.executable, '-I', str(ROOT/'scripts/variants.py'), 'suggest', str(archived), '--json']
             result = subprocess.run(command, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             data,_=json.JSONDecoder().raw_decode(result.stdout.lstrip())

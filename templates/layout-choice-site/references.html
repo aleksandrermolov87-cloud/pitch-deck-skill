@@ -11,12 +11,30 @@ button{padding:10px 18px;font:inherit;background:#173c60;color:white;border:0;bo
 <p>Отметьте оригиналы, на которые должна опираться презентация. Сохраните выбор и отправьте файл в чат или напишите названия выбранных страниц</p>
 <main>__REFERENCE_CARDS__</main>
 <button type="button" disabled>Сохранить выбор</button>
+<p id="notice" role="status" aria-live="polite"></p>
 <script>
+const live = document.querySelector('meta[name="layout-review-live"]');
 const button = document.querySelector('button');
+if (live) {
+  document.querySelector('h1 + p').textContent = 'Отметьте исходные страницы для презентации и подтвердите выбор.';
+  button.textContent = 'Подтвердить выбор референсов';
+}
 const ids = () => Array.from(document.querySelectorAll('input:checked'), item => item.value);
 document.addEventListener('change', () => {button.disabled = ids().length === 0});
-button.addEventListener('click', () => {
+button.addEventListener('click', async () => {
   const receipt = {schemaVersion:1, choiceSource:'user', offerHash:'__OFFER_HASH__', referenceIds:ids()};
+  if (live) {
+    button.disabled = true;
+    try {
+      const response = await fetch('submit-references', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(receipt)});
+      if (!response.ok) throw new Error((await response.json()).error);
+      location.replace('./');
+    } catch (error) {
+      document.getElementById('notice').textContent = 'Не удалось сохранить выбор. ' + error.message;
+      button.disabled = ids().length === 0;
+    }
+    return;
+  }
   const url = URL.createObjectURL(new Blob([JSON.stringify(receipt,null,2)], {type:'application/json'}));
   const link = document.createElement('a'); link.href=url; link.download='reference-choice.json'; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);

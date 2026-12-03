@@ -4,14 +4,14 @@
 #   zsh setup.sh --mode lite        — режим без 21st Magic MCP
 #   zsh setup.sh --mode full        — режим с 21st Magic MCP (нужен ключ, см. инструкцию)
 #   zsh setup.sh --no-3d            — без 3D: Magic Patterns не подключается, 3D-объекты не генерируются
-#   zsh setup.sh --system           — доставить недостающие программы через Homebrew: Node.js, Python 3.12, Google Chrome, poppler
-#   zsh setup.sh --with-libreoffice — вместе с --system: ещё LibreOffice для проверки PPTX без PowerPoint
+#   zsh setup.sh --system           — доставить недостающие программы через Homebrew: Node.js, Python 3.12, Google Chrome, Poppler, LibreOffice
+#   zsh setup.sh --with-libreoffice — поддерживаемое имя опции прежних версий; LibreOffice входит в --system
 #   zsh setup.sh --no-mcp           — не подключать Magic Patterns MCP в Claude Code и Codex (проверка останется)
 #   zsh setup.sh --selftest         — плюс собрать демо-деку и прогнать проверки
 #   zsh setup.sh --font <папка|zip|URL> — поставить шрифт бренда из фирменного пакета (иначе config.json → font_source)
 set -e
 SKILL="${0:A:h:h}"
-MODE=""; NO3D=0; SELFTEST=0; FONTSRC=""; SYSTEM=0; LO=0; NOMCP=0
+MODE=""; NO3D=0; SELFTEST=0; FONTSRC=""; SYSTEM=0; NOMCP=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --mode) MODE="$2"; shift ;;
@@ -19,7 +19,7 @@ while [ $# -gt 0 ]; do
     --selftest) SELFTEST=1 ;;
     --font) FONTSRC="$2"; shift ;;
     --system) SYSTEM=1 ;;
-    --with-libreoffice) LO=1 ;;
+    --with-libreoffice) : ;;
     --no-mcp) NOMCP=1 ;;
   esac
   shift
@@ -27,14 +27,14 @@ done
 say() { print -P "%F{cyan}›%f $1"; }
 [ -z "$MODE" ] || [ "$MODE" = full ] || [ "$MODE" = lite ] || { echo "--mode: full или lite"; exit 1; }
 
-say "Программы (Node.js 18+, Python 3.11+, Google Chrome, poppler)"
+say "Программы (Node.js 18+, Python 3.11+, Google Chrome, Poppler, LibreOffice)"
 # что нужно доставить: формулы и cask-и Homebrew. Без --system только список и команда, ничего не ставится
 need=(); casks=()
 { command -v node >/dev/null && [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 18 ]; } || need+=node
 zsh "$SKILL/scripts/python.sh" >/dev/null || need+=python@3.12
 command -v pdftotext >/dev/null || need+=poppler
 zsh "$SKILL/scripts/chrome.sh" >/dev/null || casks+=google-chrome
-[ $LO = 1 ] && ! command -v soffice >/dev/null && [ ! -d /Applications/LibreOffice.app ] && casks+=libreoffice
+! command -v soffice >/dev/null && ! command -v libreoffice >/dev/null && [ ! -d /Applications/LibreOffice.app ] && casks+=libreoffice
 if [ ${#need} = 0 ] && [ ${#casks} = 0 ]; then echo "  всё на месте"
 elif [ $SYSTEM = 1 ] && command -v brew >/dev/null; then
   [ ${#need} = 0 ] || { echo "  brew install ${need[*]}"; brew install -q ${need[@]}; }

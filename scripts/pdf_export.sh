@@ -2,7 +2,7 @@
 # Export local HTML with Chrome/Chromium found by scripts/chrome.sh.
 # Usage: bash pdf_export.sh INPUT.html OUTPUT.pdf [--overwrite] [--candidate]
 # Honors CSS @page size/margins; disables browser date/title/URL headers.
-# Uses an isolated temporary browser profile. No Node modules or Python packages.
+# Generic HTML uses an isolated browser profile. Native source projects use the installed exporter.
 # Existing output (including symlinks) is refused unless --overwrite is explicit.
 # Waits 1500ms of virtual time for local assets; inspect final PDF with pdf_check.py.
 set -euo pipefail
@@ -31,26 +31,45 @@ PDF_PYTHON="$SKILL/.venv/bin/python"
 if [ ! -x "$PDF_PYTHON" ]; then
   PDF_PYTHON=$(zsh "$SKILL/scripts/python.sh") || die 'Python 3.11+ not found'
 fi
+# Derive a managed PDF from the same selected pages as the PowerPoint and preview.
+case "$INPUT" in
+  */out/deck.html|*/out-light/deck.html)
+    PROJECT=$(dirname "$(dirname "$INPUT")")
+    if [ -e "$PROJECT/deck.json" ] || [ -d "$PROJECT/data" ] || [ -d "$PROJECT/out/choice-site" ] || [ -e "$PROJECT/out/native-export.json" ]; then
+      ROUTE_ARGS=(export-pdf "$PROJECT" "$OUTPUT")
+      if [ "$OVERWRITE" = true ]; then ROUTE_ARGS+=(--overwrite); fi
+      if ! ROUTE=$(node "$SKILL/templates/deck-starter/layout-review.js" "${ROUTE_ARGS[@]}"); then
+        die "$ROUTE"
+      fi
+      if [ "$ROUTE" != legacy ]; then echo "$ROUTE"; exit 0; fi
+    fi
+    ;;
+esac
 # HTMLParser handles attribute order, quotes, case and character references.
 # Run this before starting Chrome: pending layout options need explicit QA intent.
-if [ "$CANDIDATE" = false ]; then
-  if ! "$PDF_PYTHON" -I - "$INPUT" <<'PY'
+if ! "$PDF_PYTHON" -I - "$INPUT" "$CANDIDATE" <<'PY'
 from html.parser import HTMLParser
 from pathlib import Path
 import sys
 
 class Status(HTMLParser):
     pending = False
+    native = False
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
-        if tag == 'meta' and (a.get('name') or '').lower() == 'layout-review-status' and (a.get('content') or '').lower() == 'pending':
-            self.pending = True
+        if tag == 'meta':
+            pair = ((a.get('name') or '').lower(), (a.get('content') or '').lower())
+            self.native |= pair == ('layout-review-format', 'native')
+            self.pending |= pair == ('layout-review-status', 'pending')
 
 p = Status()
 p.feed(Path(sys.argv[1]).read_bytes().decode('utf-8', errors='replace'))
-sys.exit(1 if p.pending else 0)
+if p.native:
+    sys.exit('Use the original project and layout_review.py export for this native preview.')
+if p.pending and sys.argv[2] == 'false':
+    sys.exit('Layout review pending. Use --candidate explicitly for options QA.')
 PY
-  then die 'layout review pending: use --candidate explicitly for options QA; final PDF requires a user-approved final build'; fi
+then exit 1
 fi
 CHROME=$(zsh "$SKILL/scripts/chrome.sh") || die 'Chrome/Chromium not found'
 INPUT_URL=$("$PDF_PYTHON" -I -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).as_uri())' "$INPUT")
