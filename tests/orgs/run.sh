@@ -17,7 +17,7 @@ need = {'deptTree', 'dualReporting', 'tribeChapters', 'orgTransition'}
 assert need <= got, sorted(need - got)
 PY
 
-zsh "$SKILL/scripts/new_deck.sh" src "Оргсхемы" Оргсхемы >/dev/null
+zsh "$SKILL/tests/helpers/legacy_project.sh" src "Оргсхемы" Оргсхемы >/dev/null
 cp "$SKILL/components/gallery-orgs.js" src/
 echo "module.exports = { S: require('./gallery-orgs.js').S };" > src/slides.js
 (cd src && node build.js >"$T/build.log" 2>&1) && ok "13 оргсхем собираются" || bad "сборка: $(tail -3 build.log)"

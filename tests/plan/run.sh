@@ -12,7 +12,7 @@ setp() { node -e 'const f=process.argv[1],d=require(f);d.plan=JSON.parse(process
 
 cd "$T"
 zsh "$SKILL/scripts/new_deck.sh" bad "Тест" Тест '{oops' >/dev/null 2>&1 && bad "кривой JSON ответов принят" || { [ -e bad ] && bad "после отказа осталась папка" || ok "кривой JSON отклонён до копирования"; }
-zsh "$SKILL/scripts/new_deck.sh" src "Тест" Тест >/dev/null
+zsh "$SKILL/scripts/stock_demo.sh" src "Тест" Тест >/dev/null
 pc && bad "без ответов дека пропущена" || { grep -q 'нет ответа «тема»' "$T/out" && grep -q 'количество слайдов' "$T/out" && grep -q '3D-генерации' "$T/out" && ok "без ответов: три ошибки" || bad "без ответов: $(cat "$T/out")"; }
 setp '{"topic":"Тест","slides":6,"3d":false}'; mkdir -p src/data; echo '{"provider_choice":{"provider":"none"},"images":[]}' > src/data/visuals.json
 pc && ok "6 слайдов как просили, без 3D" || bad "точное число: $(cat "$T/out")"

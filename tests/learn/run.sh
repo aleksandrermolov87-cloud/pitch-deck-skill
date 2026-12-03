@@ -112,7 +112,7 @@ sys.exit(0 if r.get('lib') == ['barsTrend'] and r.get('skill') == sys.argv[2] an
 PY
 
 echo "› variants.py: поправка по оценкам"
-zsh "$SKILL/scripts/new_deck.sh" src "Варианты" Варианты >/dev/null
+zsh "$SKILL/scripts/stock_demo.sh" src "Варианты" Варианты >/dev/null
 CONTENT="$SKILL/tests/variants/content.json"
 mkdir -p E; PITCH_LEARN_DIR="$OUT/E" "$PY" -I "$SKILL/scripts/variants.py" suggest src --content "$CONTENT" --json > s0.json
 "$PY" -I - "$SKILL/components/fields.json" s0.json <<'PY' && ok "критерий 4а: без prefs.json счёт равен формуле до обучения" || bad "критерий 4а: счёт без prefs.json изменился"

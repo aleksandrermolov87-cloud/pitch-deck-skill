@@ -23,7 +23,7 @@ expect() { if grep -q -- "$2" "$3"; then ok "$1"; else bad "$1 (нет «$2» в
 
 for v in lossy fixed; do
   echo "› сборка: $v"
-  zsh "$SKILL/scripts/new_deck.sh" "src-$v" "КАСКО $v" "КАСКО_$v" >/dev/null
+  zsh "$SKILL/tests/helpers/legacy_project.sh" "src-$v" "КАСКО $v" "КАСКО_$v" >/dev/null
   rm -f "src-$v/data/example.json" "src-$v/data/coverage.example.json"
   cp "$FIX/brief.md" "src-$v/data/brief.md"; cp "$FIX/requirements.json" "$FIX/slides.js" "src-$v/"
   echo "{\"variant\": \"$v\"}" > "src-$v/data/variant.json"
@@ -61,6 +61,8 @@ PY
 expect "fixed: подпись «Коэффициент выплат за 2024 год: 51,4%» на слайде" 'Коэффициент выплат за 2024 год: 51,4%' dump_fixed.txt
 
 echo "› критерий 3 и 5: сравнение прогонов"
+# Model an older project that has no review module. --engine skill supplies the complete current builder.
+rm "src-lossy/layout-review.js"
 "$PY" -I "$SKILL/scripts/version_compare.py" run src-lossy --runs runs --engine skill --label lossy > vc1.txt
 "$PY" -I "$SKILL/scripts/version_compare.py" run src-fixed --runs runs --engine skill --label fixed > vc2.txt
 "$PY" -I "$SKILL/scripts/version_compare.py" run src-fixed --runs runs --engine skill --label fixed-again > vc3.txt

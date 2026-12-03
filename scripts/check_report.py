@@ -6,7 +6,7 @@
 # Пишет out/checks.md (раздел «Проверки» для REPORT.md) и out/checks.json. Разделы:
 #   1. реестр фактов по источникам; 2. полнота относительно брифа; 3. переполнения, геометрия и библиотека (HTML-двойник
 #   и структура PPTX); 4. PPTX в целевом приложении — отдельно от HTML: без него PPTX не называется проверенным;
-#   5. предупреждения, оставленные с объяснением, и без объяснения.
+#   5. предупреждения, оставленные с объяснением, и без объяснения; 6. выбор пользователем компоновки.
 # Плюс версия и коммит навыка; по каждому слайду компонент, почему выбран, входные данные, источник, ограничения и степень
 # проверки (HTML / приложение / вручную); происхождение изображений по провайдерам; отличия от предыдущей сборки (--compare).
 # Код 1, если хоть одна проверка не пройдена. Запуск: $SKILL/.venv/bin/python -I check_report.py …
@@ -15,6 +15,7 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -211,6 +212,29 @@ section('warnings', 'Предупреждения', 'passed' if not open_ else '
         'все [WARN] проверок выше', f'с объяснением {len(expl)}, без объяснения {len(open_)}',
         'Предупреждение не ошибка, но каждое оставленное должно иметь причину в out/waivers.json: [{"check": "audit", "match": "часть текста", "why": "…"}].',
         [f'{c}: {w} — {why}' for c, w, why in expl] + [f'БЕЗ ОБЪЯСНЕНИЯ — {c}: {w}' for c, w, _ in open_])
+
+# ── 6. выбор компоновки: отдельный от геометрии обязательный финальный gate ──
+if 'layoutReview' in DECK:
+    node = os.environ.get('PITCH_NODE') or shutil.which('node')
+    module = os.path.join(SKILL, 'templates', 'deck-starter', 'layout-review.js')
+    if node:
+        rc, ln = run([node, module, 'check', src])
+        try:
+            review = json.loads('\n'.join(ln))
+        except (ValueError, TypeError):
+            review = {'error': last(ln) or 'layout review: CLI did not return a result'}
+        result = review.get('error') or f"layout review: {review.get('status')}; board {review.get('boardId')}; units {review.get('units')}"
+    else:
+        rc, result = 1, 'layout review: Node.js not found; final verification was not run'
+    section('layout-review', 'Выбор пользователем компоновки', 'passed' if rc == 0 else 'failed',
+            'layout-review.js check', 'текущий исходный текст, board, manifest, все preview, реестр и карта видимых слайдов', result,
+            'Проверяет полный decision с choiceSource=user и точные хеши. Options/pending не является согласованием. '
+            'JSON не удостоверяет личность пользователя; фактическую геометрию и качество проверяют рендером.',
+            [] if rc == 0 else [result])
+else:
+    section('layout-review', 'Выбор пользователем компоновки', 'not_run', 'layout-review.js check',
+            'старый проект без layoutReview', 'legacy: обязательный выбор в метаданных не задан',
+            'Совместимость со старыми проектами. Новые пользовательские проекты создаются с layoutReview.required=true.')
 
 # ── шапка, компоненты, отличия от предыдущей сборки ──
 _, commit = run(['git', '-C', SKILL, 'rev-parse', '--short=12', 'HEAD'])

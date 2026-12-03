@@ -760,8 +760,21 @@ def skill_version():
     return v
 
 
+def check_reference_choice(src):
+    if not os.path.isfile(os.path.join(src, 'deck.json')):
+        return
+    with open(os.path.join(src, 'deck.json'), encoding='utf-8') as file:
+        meta = json.load(file)
+    if meta.get('layoutReview', {}).get('referenceChoice') is True:
+        gate = os.path.join(SKILL, 'templates', 'deck-starter', 'layout-review.js')
+        result = subprocess.run(['node', gate, 'references', src], capture_output=True, text=True)
+        if result.returncode:
+            sys.exit(result.stdout or result.stderr)
+
+
 def cmd_suggest(a):
     src = os.path.abspath(a.src)
+    check_reference_choice(src)
     want = {int(x) for x in a.slides.split(',')} if a.slides else set()
     if a.content:
         slides = content_from_file(a.content, want)
@@ -931,6 +944,7 @@ def latest_run(src):
 
 def cmd_demo(a):
     src = os.path.abspath(a.src)
+    check_reference_choice(src)
     rid = a.run or latest_run(src)
     rdir = os.path.join(src, 'out', 'variants', rid)
     rec = json.load(open(os.path.join(rdir, 'suggest.json'), encoding='utf-8'))
@@ -962,7 +976,9 @@ def cmd_demo(a):
         shutil.rmtree(proj)
     os.makedirs(os.path.join(proj, 'out'))
     lib = libdir(src, rec.get('lib'))
-    for f in ('build.js', 'lib.js', 'components.js', 'render.sh'):
+    for f in ('build.js', 'lib.js', 'components.js', 'render.sh', 'layout-review.js'):
+        if f == 'layout-review.js' and not os.path.isfile(os.path.join(lib, f)):
+            continue  # Older explicit library snapshots do not use the gate module.
         shutil.copy(os.path.join(lib, f), proj)
     shutil.copy(os.path.join(src, 'theme.json'), proj)   # тема и подложки — всегда деки
     shutil.copytree(os.path.join(lib, 'kit'), os.path.join(proj, 'kit'))

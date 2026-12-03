@@ -7,6 +7,14 @@
     "3d": true
   },
   "author": "",
+  "layoutReview": {
+    "required": true,
+    "referenceChoice": true,
+    "manifest": "out/choice-site/manifest.json",
+    "decision": "out/choice-site/choices.json",
+    "contentFile": "data/source.md",
+    "libraryFile": "data/approved-library.json"
+  },
   "hidden": [],
   "numbers_ok": [
     {

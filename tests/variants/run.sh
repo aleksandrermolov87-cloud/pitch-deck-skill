@@ -16,7 +16,7 @@ ok()  { print -P "  %F{green}✓%f $1"; }
 bad() { print -P "  %F{red}✗%f $1"; fail=1; }
 
 echo "› проект и подбор"
-zsh "$SKILL/scripts/new_deck.sh" src "Варианты" Варианты >/dev/null
+zsh "$SKILL/tests/helpers/legacy_project.sh" src "Варианты" Варианты >/dev/null
 "$PY" -I "$SKILL/scripts/variants.py" suggest src --content "$FIX/content.json" > suggest.txt
 RUN=$(sed -n 's/^прогон \([0-9-]*\):.*/\1/p' suggest.txt | tail -1)
 [ -n "$RUN" ] && ok "прогон $RUN" || { bad "suggest не создал прогон"; cat suggest.txt; exit 1; }
