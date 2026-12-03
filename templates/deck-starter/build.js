@@ -5,9 +5,11 @@ const fs = require('fs');
 const path = require('path');
 const pptxgen = require('pptxgenjs');
 const L = require('./lib.js');
-const { S } = require('./slides.js');
 const META = require('./deck.json');   // { "name": "…", "title": "…", "author": "…", "hidden": [n…] }
-const { checkLayoutReview, draftFile } = require('./layout-review.js');
+const { checkReferences, checkLayoutReview, draftFile } = require('./layout-review.js');
+
+const selection = META.layoutReview?.referenceChoice === true ? checkReferences(__dirname, META.layoutReview) : null;
+const { S } = require('./slides.js');
 
 const { T, THEME, C, W, H, FACTS, PAGE } = L;
 const FONT = T.font.regular, THIN = T.font.thin || T.font.regular;
@@ -38,7 +40,7 @@ function fitBox(e) {
 PAGE.total = S.length;
 const slides = S.map((f, i) => { PAGE.n = i + 1; const sl = f(); sl.els = sl.els.filter(e => e && e.t !== 'skip'); return sl; });
 // Fail before writing any artifacts. Options are QA drafts, never an approval.
-const REVIEW = checkLayoutReview({ project: __dirname, meta: META, slides });
+const REVIEW = checkLayoutReview({ project: __dirname, meta: META, slides, selection });
 fs.mkdirSync(OUT, { recursive: true });
 fs.mkdirSync(path.join(__dirname, 'out'), { recursive: true });
 // подложка слайда из чата: deck.json → bg_override { "4": "bg_n4.jpg" } (scripts/bg_edit.py) заменяет bg, заданный в slides.js

@@ -16,6 +16,9 @@ import unittest
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tests/helpers'))
+from reference_fixture import select_reference
+
 NODE = os.environ.get('PITCH_NODE') or shutil.which('node') or 'node'
 MODULES = Path(os.environ.get('PITCH_NODE_MODULES', ROOT / 'node_modules'))
 
@@ -63,7 +66,7 @@ class GateTests(unittest.TestCase):
                                     'decision': 'out/choice-site/choices.json',
                                     'contentFile': 'data/source.md', 'libraryFile': 'data/approved-library.json'}
         write_json(self.project / 'deck.json', self.meta)
-        (self.project / 'data/source.md').write_text('First unit has 12 clients.\nSecond unit grows to 24 clients.\n')
+        (self.project / 'data/source.md').write_text('First unit has 12 clients\nSecond unit grows to 24 clients\n')
         self.site = self.project / 'out/choice-site'
         self.site.mkdir(parents=True)
         self.library = {'schemaVersion': 1, 'items': [
@@ -72,8 +75,8 @@ class GateTests(unittest.TestCase):
         self.manifest = {'schemaVersion': 1, 'boardId': 'test-board-1', 'title': 'Layout gate test',
                          'contentFile': 'data/source.md', 'contentHash': sha(self.project / 'data/source.md'),
                          'units': []}
-        for i, text in enumerate(['First unit has 12 clients.', 'Second unit grows to 24 clients.'], 1):
-            unit = {'id': f'u{i}', 'title': f'Unit {i}', 'text': text, 'variants': []}
+        for i, text in enumerate(['First unit has 12 clients', 'Second unit grows to 24 clients'], 1):
+            unit = {'id': f'u{i}', 'title': text, 'text': text, 'variants': []}
             for kind, sources in [('library', ['template-001']), ('figma', ['figma-01']),
                                   ('mixed', ['template-001', 'figma-01'])]:
                 preview = self.site / f'previews/u{i}-{kind}.html'
@@ -90,8 +93,8 @@ class GateTests(unittest.TestCase):
         self.slide_source = """
 const L=require('./lib.js');
 module.exports={S:[
-()=>({layoutChoice:{unitId:'u1',variantId:'library'},els:[L.text(1,1,10,1,'First unit has 12 clients.',{size:28,id:'s1-title'})]}),
-()=>({layoutChoice:{unitId:'u2',variantId:'mixed'},els:[L.text(1,1,10,1,'Second unit grows to 24 clients.',{size:28,id:'s2-title'})]})
+()=>({layoutChoice:{unitId:'u1',variantId:'library'},els:[L.text(1,1,10,1,'First unit has 12 clients',{size:28,id:'s1-title'})]}),
+()=>({layoutChoice:{unitId:'u2',variantId:'mixed'},els:[L.text(1,1,10,1,'Second unit grows to 24 clients',{size:28,id:'s2-title'})]})
 ]};
 """
         (self.project / 'slides.js').write_text(self.slide_source)
@@ -112,7 +115,41 @@ module.exports={S:[
         self.assertFalse(list(self.base.glob('*.pptx')))
         self.assertFalse((self.project / 'out/deck.html').exists())
 
+    def test_blocks_execution_of_slide_code_before_reference_choice_for_pilots_and_final(self):
+        self.fixture()
+        self.meta['layoutReview']['referenceChoice'] = True
+        write_json(self.project / 'deck.json', self.meta)
+        (self.project / 'slides.js').write_text("require('fs').writeFileSync('executed', 'yes');" + self.slide_source)
+        for phase in ('options', 'final'):
+            self.assert_rejected(self.build(LAYOUT_REVIEW_PHASE=phase, ONLY='1'), 'reference')
+        self.assertFalse((self.project / 'executed').exists())
+        self.assertFalse((self.project / 'out/deck.html').exists())
+
+    def test_current_reference_then_layout_decision_then_export(self):
+        self.fixture()
+        self.meta['layoutReview']['referenceChoice'] = True
+        write_json(self.project / 'deck.json', self.meta)
+        key = select_reference(self.project, self.project / 'data/approved-library.json')
+        self.manifest['referenceHash'] = key
+        for unit in self.manifest['units']:
+            unit.update(referenceIds=['template-001'], referenceUse='Shared scale')
+        self.sync_fixture()
+        self.assertEqual(self.build(LAYOUT_REVIEW_PHASE='options').returncode, 0)
+        choices = self.site / 'choices.json'
+        saved = choices.read_bytes()
+        choices.unlink()
+        self.assert_rejected(self.build(), 'decision')
+        choices.write_bytes(saved)
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.base / 'Gate.pptx').is_file())
+        self.assertEqual(self.check().returncode, 0)
+        decision = self.project / 'data/reference-choice.json'
+        decision.write_bytes(decision.read_bytes() + b' ')
+        self.assert_rejected(self.build(), 'referenceHash')
+
     def test_options_phase_has_pending_html_and_obvious_draft_pptx_including_override(self):
+        self.fixture()
         result = self.build(LAYOUT_REVIEW_PHASE='options', OUTFILE=str(self.base / 'requested.pptx'))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse((self.base / 'requested.pptx').exists())
@@ -154,7 +191,7 @@ module.exports={S:[
 
     def test_stale_content_is_rejected(self):
         self.fixture()
-        (self.project / 'data/source.md').write_text('First unit has 13 clients.\nSecond unit grows to 24 clients.\n')
+        (self.project / 'data/source.md').write_text('First unit has 13 clients.\nSecond unit grows to 24 clients\n')
         self.assert_rejected(self.build(), 'contentHash')
 
     def test_wrong_board_and_manifest_hash_are_rejected(self):
@@ -298,6 +335,9 @@ module.exports.S.push(()=>({n:99,els:[L.text(1,1,10,1,'UNREVIEWED VISIBLE SLIDE'
 
     def test_real_board_cli_output_is_accepted_by_final_gate(self):
         self.fixture()
+        select_reference(self.project, self.project / 'data/approved-library.json')
+        for unit in self.manifest['units']:
+            unit.update(referenceIds=['template-001'], referenceUse='Shared scale')
         spec = {'schemaVersion': 1, 'title': 'Prepared options', 'contentFile': 'data/source.md',
                 'units': self.manifest['units']}
         for unit in spec['units']:
@@ -335,7 +375,9 @@ module.exports.S.push(()=>({n:99,els:[L.text(1,1,10,1,'UNREVIEWED VISIBLE SLIDE'
         self.assertTrue((new / 'data/source.md').is_file())
         self.assertFalse((new / 'out/choice-site/choices.json').exists())
         self.assertFalse((self.base / 'New_project.pptx').exists())
-        self.assertTrue((self.base / 'New_project_DRAFT-layout-options.pptx').is_file())
+        self.assertFalse((self.base / 'New_project_DRAFT-layout-options.pptx').exists())
+        self.assertFalse((new / 'out/deck.html').exists())
+        self.assertIs(meta['layoutReview']['referenceChoice'], True)
 
 
 class PdfGuardTests(unittest.TestCase):

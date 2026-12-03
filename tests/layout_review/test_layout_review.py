@@ -12,6 +12,9 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests/helpers"))
+from reference_fixture import select_reference
+
 CLI = ROOT / "scripts/layout_review.py"
 
 
@@ -29,7 +32,7 @@ class LayoutReviewCLI(unittest.TestCase):
         (self.project / "prepared").mkdir()
         self.site = self.project / "out/choice-site"
         self.source = self.project / "data/source.md"
-        self.text = "Доход вырос на 25%. Клиентов — 120."
+        self.text = "Доход вырос на 25% при 120 клиентах"
         self.source.write_text("# Проверка\n\n" + self.text + "\n", encoding="utf-8")
         self.library = self.project / "data/library.json"
         self.write_json(self.library, {"schemaVersion": 1, "items": [
@@ -37,6 +40,7 @@ class LayoutReviewCLI(unittest.TestCase):
             {"id": "figma-01", "title": "Редакционный", "collection": "figma", "status": "reference"},
             {"id": "template-002", "title": "Запрещённый", "collection": "templates", "status": "exclude"},
         ]})
+        select_reference(self.project, self.library)
         variants = []
         for name, kind, ids, markup in [
             ("axis", "library", ["template-001"], "article"),
@@ -52,7 +56,7 @@ class LayoutReviewCLI(unittest.TestCase):
             variants.append({"id": name, "label": name.title(), "kind": kind,
                              "sourceIds": ids, "layoutKey": name, "preview": preview})
         self.spec = {"schemaVersion": 1, "title": "Выбор компоновки", "contentFile": "data/source.md",
-                     "units": [{"id": "results", "title": "Результаты", "text": self.text, "variants": variants}]}
+                     "units": [{"id": "results", "title": self.text, "referenceIds": ["template-001"], "referenceUse": "Общая ось", "text": self.text, "variants": variants}]}
         self.spec_file = self.project / "layout-spec.json"
         self.write_json(self.spec_file, self.spec)
 
@@ -91,6 +95,56 @@ class LayoutReviewCLI(unittest.TestCase):
         self.assertNotIn("Traceback", result.stderr)
         if phrase:
             self.assertIn(phrase, result.stderr)
+
+    def test_options_need_current_user_reference_decision(self):
+        decision = self.project / "data/reference-choice.json"
+        value = json.loads(decision.read_text())
+        decision.unlink()
+        self.assert_rejected(self.build(), "reference choice")
+        for edits in ({"referenceIds": []}, {"referenceIds": ["unknown"]}, {"choiceSource": "agent"},
+                      {"offerHash": "0"*64}):
+            self.write_json(decision, {**value, **edits})
+            self.assert_rejected(self.build(), "reference")
+
+    def test_cannot_substitute_another_active_composition_for_the_selected_source(self):
+        catalog = json.loads(self.library.read_text())
+        catalog["items"].append({"id": "another", "collection": "templates", "status": "reference"})
+        self.write_json(self.library, catalog)
+        select_reference(self.project, self.library)
+        self.spec["units"][0]["variants"][0]["sourceIds"] = ["another"]
+        self.assert_rejected(self.build(), "selected source")
+
+    def test_rejects_unit_title_absent_from_candidate_slide(self):
+        self.spec["units"][0]["title"] = "Все заявки одобрены"
+        self.assert_rejected(self.build(), "title")
+
+    def test_copy_checks_display_blocks_but_preserves_meaningful_punctuation(self):
+        first = self.project / self.spec["units"][0]["variants"][0]["preview"]
+        original = first.read_text()
+        for bad in ["План — запустить пилот", "Начинаем пилот."]:
+            first.write_text(original.replace("</body>", f"<p>{bad}</p><p>Пилот</p></body>"))
+            self.assert_rejected(self.build(), "точку")
+        first.write_text(original.replace("</body>", "<p>К 03.12.2026</p><p>Версия 2.1</p><p>1–5 шт.</p></body>"))
+        self.built()
+
+    def test_reference_page_is_original_only_and_local_page_changes_invalidate_selection(self):
+        jpg = ROOT / "reference/library-200/previews/001.jpg"
+        original = self.project / "data/client.jpg"
+        original.write_bytes(jpg.read_bytes())
+        out = self.run_cli("references", self.project, "template-001", "--page", "Страница клиента=data/client.jpg")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        result = json.loads(out.stdout)
+        board = Path(result["site"]).read_text()
+        self.assertNotIn(self.text, board)
+        self.assertIn("data:image/jpeg;base64,", board)
+        local_id = result["referenceIds"][-1]
+        decision = {"schemaVersion": 1, "choiceSource": "user", "offerHash": result["offerHash"], "referenceIds": [local_id]}
+        self.write_json(self.project / "data/reference-choice.json", decision)
+        gate = ["node", str(ROOT / "templates/deck-starter/layout-review.js"), "references", str(self.project)]
+        self.assertEqual(subprocess.run(gate, capture_output=True).returncode, 0)
+        original.write_bytes(jpg.read_bytes() + b"changed")
+        self.assertNotEqual(subprocess.run(gate, capture_output=True).returncode, 0)
+        self.assert_rejected(self.run_cli("references", self.project, "figma-03"), "inactive")
 
     def test_build_freezes_real_previews_and_content_hash(self):
         manifest = self.built()
@@ -173,7 +227,7 @@ class LayoutReviewCLI(unittest.TestCase):
 
     def test_inline_emphasis_can_split_words_without_changing_visible_tokens(self):
         preview = self.project / self.spec["units"][0]["variants"][0]["preview"]
-        preview.write_text('<body><p>До<strong>ход</strong> вырос на 25%. Клиентов — 120.</p></body>')
+        preview.write_text('<body><p>До<strong>ход</strong> вырос на 25% при 120 клиентах</p></body>')
         self.built()
 
     def test_repeated_source_tokens_cannot_be_lost(self):

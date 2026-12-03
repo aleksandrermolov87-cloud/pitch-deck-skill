@@ -33,7 +33,8 @@ if ! zsh "$SKILL/scripts/doctor.sh" --font "$BF"; then
   node -e 'const fs=require("fs"),f=process.argv[1],t=JSON.parse(fs.readFileSync(f,"utf8"));t.font.regular=process.argv[2];t.font.thin=process.argv[2];fs.writeFileSync(f,JSON.stringify(t,null,2)+"\n")' "$DIR/theme.json" "$FB"
   echo "шрифт «$BF» не установлен: проект собирается на «$FB». Поставьте шрифт бренда и верните его в theme.json"
 fi
-(cd "$DIR" && "$SKILL/.venv/bin/python" -I bg.py >/dev/null && LAYOUT_REVIEW_PHASE=options node build.js | tail -1)
+# Background assets are independent of slide copy. Do not execute slides.js here.
+(cd "$DIR" && "$SKILL/.venv/bin/python" -I bg.py >/dev/null)
 # impeccable: интервал 1,2 только у однострочных подписей в фиксированных боксах (многострочные build.js поднимает до 1,1).
 # Исключение с причиной ставится для обеих тем новой деки; если impeccable не установлен — пропускаем.
 if zsh "$SKILL/scripts/impeccable.sh" --where >/dev/null 2>&1; then
@@ -47,7 +48,7 @@ cat > "$DIR/README.md" <<EOF
 
 Пересборка после правки данных (из папки проекта):
 
-0. Исходный текст — \`data/source.md\`. Создайте сайт вариантов через \`"$SKILL/.venv/bin/python" -I "$SKILL/scripts/layout_review.py" build <spec.json> --out out/choice-site --library data/approved-library.json\`, получите полный выбор пользователя в \`out/choice-site/choices.json\` и добавьте каждому видимому слайду \`layoutChoice: {unitId, variantId}\`. До выбора используйте \`LAYOUT_REVIEW_PHASE=options node build.js\`: PPTX получит суффикс \`_DRAFT-layout-options\`, HTML — статус pending. Это QA, не согласование. PDF такого HTML требует явного \`--candidate\`.
+0. Сохраните исходники в \`data/brief.md\`. Покажите оригиналы через \`"$SKILL/.venv/bin/python" -I "$SKILL/scripts/layout_review.py" references . <ID…>\`. Получите решение в \`data/reference-choice.json\`. После выбора отредактируйте видимый текст в \`data/source.md\`, соберите черновики через \`LAYOUT_REVIEW_PHASE=options node build.js\` и второй сайт через \`"$SKILL/.venv/bin/python" -I "$SKILL/scripts/layout_review.py" build <spec.json> --out out/choice-site\`. Получите финальный выбор в \`out/choice-site/choices.json\` и укажите \`layoutChoice: {unitId, variantId}\` на каждом видимом слайде.
 1. \`$SKILL/.venv/bin/python -I bg.py\` — фоны, если менялись свечения или палитра
 2. \`node build.js\` и \`THEME=light node build.js\` — финальные PPTX и HTML после проверки текущего текста, сайта и выбора пользователя
 3. \`./render.sh\` и \`OUT=out-light ./render.sh\` — PNG и замер переполнений (\`SCALE=2\` — 4K)
@@ -64,4 +65,4 @@ cat > "$DIR/README.md" <<EOF
 Быстрая правка подложки: \`bg_edit.py show . --slide N\`, затем \`bg_edit.py apply . --slide N --do stripes-softer,glow-off\`
 (пересоберёт подложку и слайд, «было → стало» в out/review/).
 EOF
-echo "ok: $DIR (собран черновик вариантов *_DRAFT-layout-options.pptx; финальная сборка требует выбора пользователя; замените демоданные и requirements.json)"
+echo "ok: $DIR. Следующий шаг: выбрать исходные референсы"

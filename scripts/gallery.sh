@@ -15,7 +15,7 @@ for g in "$@"; do [[ "$g" =~ '^[a-z0-9]+$' ]] || { echo "группа: толь�
 if [ $# -gt 0 ]; then GROUPS=("$@"); G="$SKILL/components/.gallery-${(j:-:)GROUPS}"
 else GROUPS=(core ${${(@f)$(ls "$SKILL/components" | sed -n 's/^gallery-\(.*\)\.js$/\1/p' | sort)}}); G="$SKILL/components/.gallery"; fi
 mkdir -p "$SKILL/.build"; B=$(mktemp -d "$SKILL/.build/gallery.XXXXXX"); trap 'rm -rf "$B"' EXIT
-(cd "$B" && zsh "$SKILL/scripts/new_deck.sh" src "Галерея компонентов" Галерея_компонентов >/dev/null)
+(cd "$B" && zsh "$SKILL/scripts/stock_demo.sh" src "Галерея компонентов" Галерея_компонентов >/dev/null)
 REQ=""
 for g in $GROUPS; do
   f=$([ "$g" = core ] && echo gallery.js || echo "gallery-$g.js")

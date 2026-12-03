@@ -80,6 +80,7 @@
     const title = element('h2', '', unit.title); title.id = `unit-${unitIndex}`;
     const status = element('span', 'unit-state', 'Выбор не сделан');
     unitStatuses.set(unit.id, status); header.append(title, status); section.append(header);
+    if (unit.referenceUse) section.append(element('p', 'reference-use', `${unit.referenceIds.join(', ')} · ${unit.referenceUse}`));
     const original = element('details', 'original');
     original.append(element('summary', '', 'Исходный текст'), element('p', '', unit.text)); section.append(original);
     const variants = element('fieldset', 'variants');

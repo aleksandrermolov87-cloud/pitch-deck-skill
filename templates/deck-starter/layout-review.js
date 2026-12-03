@@ -54,13 +54,65 @@ function hashMatches(actual, expected, label) {
     fail(`${label}: mismatch; rebuild options and obtain the user's current decision`);
 }
 
-function checkBoard(project, config) {
+// The reference receipt is independent of the later choice of a text layout.
+function checkReferences(project, config = {}) {
+  const offerFile = fileInside(project, 'data/reference-offer.json', 'reference offer');
+  const offer = readJson(offerFile, 'reference offer');
+  const decisionFile = fileInside(project, 'data/reference-choice.json', 'reference choice');
+  const decision = readJson(decisionFile, 'reference choice');
+  if (offer.schemaVersion !== 1 || decision.schemaVersion !== 1 || decision.choiceSource !== 'user')
+    fail('reference choice: a user decision is required');
+  hashMatches(digest(fs.readFileSync(offerFile)), decision.offerHash, 'reference offerHash');
+  const libraryFile = fileInside(project, config.libraryFile || offer.libraryFile, 'reference library');
+  hashMatches(digest(fs.readFileSync(libraryFile)), offer.libraryHash, 'reference libraryHash');
+  const library = readJson(libraryFile, 'reference library');
+  const options = new Map((offer.options || []).map(item => [item.id, item]));
+  const ids = decision.referenceIds;
+  if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length)
+    fail('reference choice: select one or more distinct references');
+  for (const id of ids) {
+    const item = options.get(id);
+    if (!item) fail(`reference choice: unknown reference ${id}`);
+    if (item.file) {
+      hashMatches(digest(fs.readFileSync(fileInside(project, item.file, 'reference page'))), item.imageHash, 'reference page');
+    } else if (!library.items.some(source => source.id === id && source.status === 'reference')) {
+      fail(`reference choice: inactive reference ${id}`);
+    }
+  }
+  return { referenceHash: digest(fs.readFileSync(decisionFile)), referenceIds: ids };
+}
+
+// Check standalone display lines. Dots inside a date, version, URL or abbreviation carry meaning.
+function checkCopy(blocks) {
+  const abbreviation = /(?:^|[^\p{L}\p{N}])(?:гг?|кв|шт|тыс|руб|коп|мин|сек|чел|стр|рис|табл|ед|мес|п\.\s*п|т\.\s*[ед]|др|inc|ltd|e\.g|i\.e)\.$/iu;
+  const initial = /(?:^|\s)(?:[A-ZА-ЯЁ]\.\s*)+$/u;
+  for (const [label, value] of blocks) {
+    for (const raw of value.split(/\r?\n/)) {
+      const line = raw.trim().replace(/[»”"’)\]]+$/u, '').trimEnd();
+      if (line.includes('—') || (line.endsWith('.') && !abbreviation.test(line) && !initial.test(line)))
+        fail(`${label}: перепишите длинное тире или уберите конечную точку: ${raw.trim()}`);
+    }
+  }
+}
+
+function checkReferenceUse(unit, selection) {
+  if (!selection) return;
+  if (!Array.isArray(unit.referenceIds) || !unit.referenceIds.length ||
+      unit.referenceIds.some(id => !selection.referenceIds.includes(id)) || !nonempty(unit.referenceUse))
+    fail(`unit ${unit.id}: name the chosen reference and the composition detail carried into this slide`);
+}
+
+function checkBoard(project, config, selection) {
   for (const field of ['manifest', 'decision', 'contentFile', 'libraryFile'])
     if (!nonempty(config[field])) fail(`layoutReview.${field}: required`);
   const manifestFile = fileInside(project, config.manifest, 'manifest');
   const site = path.dirname(manifestFile);
   const manifest = readJson(manifestFile, 'manifest');
   const decision = readJson(fileInside(project, config.decision, 'decision'), 'decision');
+  if (selection || manifest.referenceHash) {
+    selection ||= checkReferences(project, config);
+    hashMatches(selection.referenceHash, manifest.referenceHash, 'manifest.referenceHash');
+  }
   if (manifest.schemaVersion !== 1) fail('manifest.schemaVersion: expected 1');
   if (decision.schemaVersion !== 1) fail('decision.schemaVersion: expected 1');
   if (decision.choiceSource !== 'user') fail('decision.choiceSource: must be user; agents cannot approve layouts');
@@ -89,6 +141,7 @@ function checkBoard(project, config) {
   const units = new Map();
   for (const unit of manifest.units) {
     if (!object(unit) || !nonempty(unit.id) || units.has(unit.id)) fail('manifest.units: missing or duplicate unit id');
+    checkReferenceUse(unit, selection);
     if (!nonempty(unit.title) || !nonempty(unit.text)) fail(`unit ${unit.id}: title and text required`);
     if (!Array.isArray(unit.variants) || unit.variants.length < 3) fail(`unit ${unit.id}: at least three variants required`);
     const variants = new Map(), layouts = new Set(), hashes = new Set(), kinds = new Set();
@@ -104,6 +157,13 @@ function checkBoard(project, config) {
         const source = sources.get(id);
         if (!source || source.status !== 'reference') fail(`variant ${variant.id}: source ${id} is not active (status reference required)`);
         collections.add(source.collection);
+      }
+      if (selection) {
+        for (const family of collections) {
+          const anchors = unit.referenceIds.filter(ref => sources.get(ref)?.collection === family);
+          if (anchors.length && !anchors.some(ref => variant.sourceIds.includes(ref)))
+            fail(`variant ${variant.id}: use a selected source from ${family}`);
+        }
       }
       const required = variant.kind === 'mixed' ? ['templates', 'figma'] : [variant.kind === 'library' ? 'templates' : 'figma'];
       if (collections.size !== required.length || required.some(c => !collections.has(c))) fail(`variant ${variant.id}: source collections do not match kind`);
@@ -125,15 +185,34 @@ function checkBoard(project, config) {
     fail('decision.choices: must cover every unit exactly once, without unknown ids');
   for (const [id, comment] of Object.entries(decision.comments))
     if (!units.has(id) || typeof comment !== 'string') fail('decision.comments: unknown unit or non-string comment');
+  if (selection) {
+    const used = new Set([...units.values()].flatMap(unit => unit.referenceIds));
+    if (selection.referenceIds.some(id => !used.has(id))) fail('every selected reference must be used on a slide');
+  }
   return { manifest, decision, units };
 }
 
-function checkLayoutReview({ project, meta, slides, phase = process.env.LAYOUT_REVIEW_PHASE || 'final' }) {
+function slideTexts(slide) {
+  const elements = slide.els ? slide.els.filter(el => el.t === 'text') : (slide.texts || []);
+  return elements.map(el => ({ id: el.id || '', text: el.runs.map(run => typeof run === 'string' ? run : run.t).join('') }));
+}
+
+function checkLayoutReview({ project, meta, slides, selection, phase = process.env.LAYOUT_REVIEW_PHASE || 'final' }) {
   if (!Object.hasOwn(meta, 'layoutReview')) return { status: 'legacy', required: false };
   if (!object(meta.layoutReview) || meta.layoutReview.required !== true) fail('layoutReview.required: must be true for initialized projects');
   if (!['final', 'options'].includes(phase)) fail('LAYOUT_REVIEW_PHASE: use final (default) or options');
+  if (Object.hasOwn(meta.layoutReview, 'referenceChoice') && meta.layoutReview.referenceChoice !== true)
+    fail('layoutReview.referenceChoice: expected true');
+  if (meta.layoutReview.referenceChoice === true) selection ??= checkReferences(project, meta.layoutReview);
+  if (selection && Array.isArray(slides)) {
+    const blocks = [];
+    slides.forEach((slide, i) => {
+      for (const el of slideTexts(slide)) blocks.push([`slide ${i + 1} ${el.id || 'text'}`, el.text]);
+    });
+    checkCopy(blocks);
+  }
   if (phase === 'options') return { status: 'pending', required: true, phase: 'options' };
-  const { manifest, decision, units } = checkBoard(project, meta.layoutReview);
+  const { manifest, decision, units } = checkBoard(project, meta.layoutReview, selection);
   if (!Array.isArray(slides)) fail('slides: expected an array');
   const covered = new Set();
   slides.forEach((slide, i) => {
@@ -144,6 +223,14 @@ function checkLayoutReview({ project, meta, slides, phase = process.env.LAYOUT_R
     const choice = slide.layoutChoice;
     if (!object(choice) || !units.has(choice.unitId) || decision.choices[choice.unitId] !== choice.variantId)
       fail(`slide ${n} layoutChoice: missing, unknown, or different from the user's choice`);
+    if (manifest.referenceHash) {
+      const texts = slideTexts(slide);
+      const titles = texts.filter(el => /-title$/.test(el.id));
+      const normalize = value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
+      const visible = (titles.length ? titles : texts).map(el => el.text).join(' ');
+      if (!normalize(visible).includes(normalize(units.get(choice.unitId).title)))
+        fail(`slide ${n}: visible title differs from the title reviewed by the user`);
+    }
     if (covered.has(choice.unitId)) fail(`layoutChoice coverage: unit ${choice.unitId} must appear exactly once`);
     covered.add(choice.unitId);
   });
@@ -157,11 +244,22 @@ function draftFile(file, review) {
   return file.replace(/(?:_DRAFT-layout-options)?\.pptx$/i, '_DRAFT-layout-options.pptx');
 }
 
-module.exports = { checkLayoutReview, draftFile };
+module.exports = { checkReferences, checkLayoutReview, draftFile };
 
 if (require.main === module) {
   try {
     const [command, dir, ...extra] = process.argv.slice(2);
+    if (command === 'copy') {
+      checkCopy(JSON.parse(fs.readFileSync(0, 'utf8')));
+      console.log(JSON.stringify({status:'passed'}));
+      return;
+    }
+    if (command === 'references' && dir && !extra.length) {
+      const project = fs.realpathSync(dir);
+      const config = fs.existsSync(path.join(project, 'deck.json')) ? readJson(path.join(project, 'deck.json'), 'deck.json').layoutReview : {};
+      console.log(JSON.stringify(checkReferences(project, config)));
+      return;
+    }
     if (command !== 'check' || !dir || extra.length) fail('usage: node layout-review.js check <project>');
     const project = fs.realpathSync(dir);
     const meta = readJson(fileInside(project, 'deck.json', 'deck.json'), 'deck.json');

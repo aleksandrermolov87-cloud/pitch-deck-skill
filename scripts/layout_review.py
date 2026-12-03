@@ -12,6 +12,9 @@ import base64
 from collections import Counter
 from datetime import datetime
 import hashlib
+import html
+import subprocess
+import uuid
 from html.parser import HTMLParser
 import json
 from pathlib import Path, PurePosixPath
@@ -216,13 +219,14 @@ class StaticPreviewParser(HTMLParser):
         else:
             self.text_nodes.append((data, self.stack[-1] if self.stack else None))
 
-    def visible_text(self):
+    def visible_text(self, copy_blocks=None, label=""):
         css = re.sub(r"/\*.*?\*/", "", css_unescape("\n".join(self.styles)), flags=re.S)
         hidden_selectors = []
         for match in re.finditer(r"([^{}]+)\{([^{}]*)\}", css):
             if hidden_css(match[2]):
                 hidden_selectors.extend(match[1].strip().split(","))
         visible = []
+        groups = {}
         for text, node in self.text_nodes:
             current, hidden = node, False
             while current:
@@ -239,10 +243,17 @@ class StaticPreviewParser(HTMLParser):
                 current = current[2]
             if not hidden:
                 visible.append(text)
+                if copy_blocks is not None:
+                    block = node
+                    while block and block[0] not in {"h1", "h2", "h3", "h4", "p", "li", "td", "th", "div", "text", "figcaption", "body"}:
+                        block = block[2]
+                    groups.setdefault(id(block), []).append(text)
+        if copy_blocks is not None:
+            copy_blocks.extend([label, "".join(parts)] for parts in groups.values())
         return "".join(visible)
 
 
-def validate_preview(data, text, label):
+def validate_preview(data, text, label, copy_blocks=None, title=None):
     try:
         markup = data.decode("utf-8")
     except UnicodeError as exc:
@@ -254,7 +265,11 @@ def validate_preview(data, text, label):
     except (ValueError, AssertionError) as exc:
         raise ReviewError(f"{label}: {exc}") from exc
     validate_css("\n".join(parser.styles))
-    contains_tokens(text, parser.visible_text(), f"{label} visible text")
+    visible = parser.visible_text(copy_blocks, label)
+    contains_tokens(text, visible, f"{label} visible text")
+    if title:
+        normalize = lambda value: " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+        require(normalize(title) in normalize(visible), f"{label}: approved title missing from visible text")
     return markup
 
 
@@ -296,9 +311,10 @@ def library_items(library):
     return result
 
 
-def validate_units(units, source_text, library, preview_root, *, frozen=False):
+def validate_units(units, source_text, library, preview_root, *, frozen=False, selection=None):
     require(isinstance(units, list) and bool(units), "units must be a nonempty array")
     sources = library_items(library)
+    copy_blocks = []
     seen_units = set()
     checked = []
     previews = {}
@@ -307,6 +323,10 @@ def validate_units(units, source_text, library, preview_root, *, frozen=False):
         unit_id = identifier(unit.get("id"), "unit id")
         require(unit_id not in seen_units, f"duplicate unit id: {unit_id}")
         seen_units.add(unit_id)
+        refs = unit.get("referenceIds")
+        if selection:
+            require(isinstance(refs, list) and refs and all(i in selection["referenceIds"] for i in refs),
+                    f"unit {unit_id}: referenceIds must use selected references")
         title = nonempty_string(unit.get("title"), f"unit {unit_id} title")
         text = nonempty_string(unit.get("text"), f"unit {unit_id} text")
         contains_tokens(text, source_text, f"unit {unit_id} contentFile")
@@ -336,6 +356,11 @@ def validate_units(units, source_text, library, preview_root, *, frozen=False):
                 item = sources[source_id]
                 require(item.get("status") == "reference", f"variant {variant_id}: source {source_id} is not active")
                 collections.add(item.get("collection"))
+            if selection:
+                for family in collections:
+                    anchors = {ref for ref in refs if sources.get(ref, {}).get("collection") == family}
+                    require(not anchors or anchors.intersection(ids),
+                            f"variant {variant_id}: use a selected source from {family}")
             expected = {"templates"} if kind == "library" else {"figma"} if kind == "figma" else {"templates", "figma"}
             require(collections == expected, f"variant {variant_id}: source collections do not match kind {kind}")
             preview_path = safe_path(preview_root, variant.get("preview"), f"variant {variant_id} preview path")
@@ -346,7 +371,8 @@ def validate_units(units, source_text, library, preview_root, *, frozen=False):
             preview_hash = sha256(data)
             require(preview_hash not in seen_hashes, f"unit {unit_id}: different preview bytes required")
             seen_hashes.add(preview_hash)
-            validate_preview(data, text, f"unit {unit_id} variant {variant_id}")
+            validate_preview(data, text, f"unit {unit_id} variant {variant_id}",
+                             copy_blocks if selection else None, title if selection else None)
             if frozen:
                 require(variant.get("previewHash") == preview_hash, f"variant {variant_id}: previewHash mismatch")
                 preview_name = variant["preview"]
@@ -373,7 +399,15 @@ def validate_units(units, source_text, library, preview_root, *, frozen=False):
                 require("previewImageHash" not in variant, f"variant {variant_id}: preview image path required for previewImageHash")
             checked_variants.append(checked_variant)
         require(kinds == KINDS, f"unit {unit_id}: library, figma and mixed variants are required")
-        checked.append({"id": unit_id, "title": title, "text": text, "variants": checked_variants})
+        result = {"id": unit_id, "title": title, "text": text, "variants": checked_variants}
+        if selection:
+            result.update(referenceIds=refs, referenceUse=nonempty_string(unit.get("referenceUse"), "referenceUse"))
+            copy_blocks.extend([(unit_id + " title", title), (unit_id, text)])
+        checked.append(result)
+    if selection:
+        used = {ref for unit in checked for ref in unit["referenceIds"]}
+        require(used == set(selection["referenceIds"]), "every selected reference must be used on a slide")
+        node_gate("copy", preview_root, copy_blocks)
     return checked, previews
 
 
@@ -388,20 +422,77 @@ def embedded_json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 
+def reference_options(project, ids, pages):
+    """Show original pages without reading the brief, slide spec or authored copy."""
+    project = Path(project).resolve()
+    library_file = "data/approved-library.json"
+    local = safe_path(project, library_file, "library", must_exist=False)
+    if not local.exists():
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes((SKILL_ROOT / "reference/curated-library/catalog.json").read_bytes())
+    library, library_bytes = read_json(local)
+    sources = library_items(library)
+    entries = []
+    for key in ids:
+        item = sources.get(key)
+        require(item and item.get("status") == "reference", f"inactive or unknown reference: {key}")
+        image = safe_path(SKILL_ROOT, item.get("preview"), "original preview")
+        entries.append(({"id": key, "title": item["title"]}, image))
+    for page in pages:
+        label, _, filename = page.partition("=")
+        require(label.strip() and filename, "--page requires a title and a project image: TITLE=FILE")
+        image = safe_path(project, filename, "source page")
+        key = "page-" + sha256(filename.encode())[:12]
+        entries.append(({"id": key, "title": label, "file": filename}, image))
+    require(entries and len({item["id"] for item, _ in entries}) == len(entries), "choose distinct originals")
+    cards = []
+    for item, image in entries:
+        data = image.read_bytes()
+        uri = "data:" + image_mime(image, data) + ";base64," + base64.b64encode(data).decode()
+        item["imageHash"] = sha256(data)
+        key, title = html.escape(item["id"], quote=True), html.escape(item["title"])
+        cards.append(f'<label><img alt="{title}" src="{uri}"><input type="checkbox" value="{key}"> {title} ({key})</label>')
+    offer_file = safe_path(project, "data/reference-offer.json", "reference offer", must_exist=False)
+    board = safe_path(project, "out/reference-options.html", "reference board", must_exist=False)
+    # Preserve the identity of this project on retry. A different shortlist changes its hash.
+    project_id = read_json(offer_file)[0]["projectId"] if offer_file.exists() else str(uuid.uuid4())
+    offer = json_bytes({"schemaVersion": 1, "projectId": project_id, "libraryFile": library_file,
+                        "libraryHash": sha256(library_bytes), "options": [item for item, _ in entries]})
+    template = (TEMPLATE_ROOT / "references.html").read_text(encoding="utf-8")
+    page = template.replace("__OFFER_HASH__", sha256(offer)).replace("__REFERENCE_CARDS__", "".join(cards))
+    board.parent.mkdir(parents=True, exist_ok=True)
+    board.write_text(page, encoding="utf-8")
+    offer_file.write_bytes(offer)
+    return {"site": str(board), "offerHash": sha256(offer), "referenceIds": [item["id"] for item, _ in entries]}
+
+
+def node_gate(command, project, payload=None):
+    cli = SKILL_ROOT / "templates/deck-starter/layout-review.js"
+    result = subprocess.run(["node", str(cli), command, str(project)], text=True, capture_output=True,
+                            input=json.dumps(payload, ensure_ascii=False) if payload is not None else None)
+    if result.returncode:
+        raise ReviewError(result.stdout.strip() or result.stderr.strip())
+    return json.loads(result.stdout)
+
+
 def build(spec_file, out_dir, library_file=None):
     spec_file = Path(spec_file).resolve()
     project = spec_file.parent
+    selection = node_gate("references", project)
     spec, _ = read_json(spec_file)
     require(spec.get("schemaVersion") == 1, "spec schemaVersion must be 1")
     title = nonempty_string(spec.get("title"), "spec title")
     source_path = safe_path(project, spec.get("contentFile"), "contentFile path")
     source_data = source_path.read_bytes()
     source_text = source_data.decode("utf-8")
-    library_path = Path(library_file).resolve() if library_file else SKILL_ROOT / "reference/curated-library/catalog.json"
+    library_path = Path(library_file).resolve() if library_file else project / read_json(project / "data/reference-offer.json")[0]["libraryFile"]
     library, library_data = read_json(library_path)
-    units, previews = validate_units(spec.get("units"), source_text, library, project)
+    offer, _ = read_json(project / "data/reference-offer.json")
+    require(sha256(library_data) == offer.get("libraryHash"), "reference libraryHash mismatch")
+    units, previews = validate_units(spec.get("units"), source_text, library, project, selection=selection)
     manifest = {"schemaVersion": 1, "title": title, "contentFile": spec["contentFile"],
-                "contentHash": sha256(source_data), "libraryHash": sha256(library_data), "units": units}
+                "contentHash": sha256(source_data), "libraryHash": sha256(library_data), "units": units,
+                "referenceHash": selection["referenceHash"]}
     manifest["boardId"] = board_id(manifest)
     manifest_data = json_bytes(manifest)
     manifest_hash = sha256(manifest_data)
@@ -466,7 +557,12 @@ def check(site_dir, decision_file, project_root):
     library, library_data = read_json(safe_path(site, "library.json", "library path"))
     require(manifest.get("libraryHash") == sha256(library_data), "libraryHash mismatch")
     # Revalidate semantic constraints, not just byte hashes claimed by the manifest.
-    units, _ = validate_units(manifest.get("units"), source_data.decode("utf-8"), library, site, frozen=True)
+    meta = read_json(project / "deck.json")[0] if (project / "deck.json").exists() else {}
+    selection = None
+    if "referenceHash" in manifest or meta.get("layoutReview", {}).get("referenceChoice"):
+        selection = node_gate("references", project)
+        require(selection["referenceHash"] == manifest.get("referenceHash"), "manifest.referenceHash mismatch")
+    units, _ = validate_units(manifest.get("units"), source_data.decode("utf-8"), library, site, frozen=True, selection=selection)
     require(manifest.get("boardId") == board_id(manifest), "manifest boardId does not match its content and structure")
     decision, _ = read_json(Path(decision_file).resolve())
     validate_decision(decision, manifest, sha256(manifest_data))
@@ -476,6 +572,10 @@ def check(site_dir, decision_file, project_root):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    refs = sub.add_parser("references", help="Show original reference pages before generating text layouts")
+    refs.add_argument("project")
+    refs.add_argument("ids", nargs="*")
+    refs.add_argument("--page", action="append", default=[], metavar="TITLE=PROJECT_IMAGE")
     build_parser = sub.add_parser("build", help="Package validated, agent-prepared alternatives")
     build_parser.add_argument("spec")
     build_parser.add_argument("--out", required=True)
@@ -486,7 +586,12 @@ def main(argv=None):
     check_parser.add_argument("--project", required=True)
     args = parser.parse_args(argv)
     try:
-        result = build(args.spec, args.out, args.library) if args.command == "build" else check(args.site, args.decision, args.project)
+        if args.command == "references":
+            result = reference_options(args.project, args.ids, args.page)
+        elif args.command == "build":
+            result = build(args.spec, args.out, args.library)
+        else:
+            result = check(args.site, args.decision, args.project)
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except (ReviewError, OSError, UnicodeError) as exc:
